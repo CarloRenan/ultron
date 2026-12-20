@@ -6,13 +6,29 @@ set -e
 REPO="CarloRenan/ultron"
 DEST="$HOME/ultron"
 
-echo "==> Baixando a versão mais nova do Ultron"
-TMP="$(mktemp -d)"
-curl -fsSL "https://github.com/$REPO/archive/refs/heads/main.tar.gz" | tar xz -C "$TMP"
+# Pasta de onde este script está rodando (vazia quando ele vem direto da internet)
+ORIGEM="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
 mkdir -p "$DEST"
-cp -r "$TMP/ultron-main/." "$DEST/"
-rm -rf "$TMP"
+
+if [ -n "$ORIGEM" ] && [ -f "$ORIGEM/ultron.py" ] && [ "$ORIGEM" != "$DEST" ]; then
+  echo "==> Copiando os arquivos de $ORIGEM"
+  cp -r "$ORIGEM/." "$DEST/"
+else
+  echo "==> Baixando a versão mais nova do Ultron do GitHub"
+  TMP="$(mktemp -d)"
+  if curl -fsSL "https://github.com/$REPO/archive/refs/heads/main.tar.gz" -o "$TMP/ultron.tar.gz" 2>/dev/null \
+     && tar xzf "$TMP/ultron.tar.gz" -C "$TMP" 2>/dev/null && [ -f "$TMP/ultron-main/ultron.py" ]; then
+    cp -r "$TMP/ultron-main/." "$DEST/"
+  elif [ -f "$DEST/ultron.py" ]; then
+    echo "    não consegui baixar do GitHub; usando os arquivos que já estão em $DEST"
+  else
+    echo "ERRO: não consegui baixar o Ultron e não há arquivos em $DEST."
+    exit 1
+  fi
+  rm -rf "$TMP"
+fi
 cd "$DEST"
+if [ "${ULTRON_SO_ARQUIVOS:-}" = 1 ]; then echo "arquivos prontos em $DEST"; exit 0; fi
 
 # Configuração: criada só na primeira vez; suas edições em config.env são mantidas
 [ -f config.env ] || cp config.exemplo.env config.env
@@ -41,7 +57,7 @@ if ! curl -fsS http://localhost:11434/api/tags >/dev/null 2>&1; then
   sleep 3
 fi
 echo "    modelo: $MODELO"
-ollama pull "$MODELO"
+ollama pull "$MODELO" || echo "    AVISO: não consegui baixar o modelo agora; o Ultron tenta de novo ao iniciar"
 
 echo "==> Ambiente Python"
 [ -x .venv/bin/python ] || python3 -m venv .venv
@@ -56,7 +72,8 @@ for f in pt_BR-faber-medium.onnx pt_BR-faber-medium.onnx.json; do
 done
 
 echo "==> Reconhecimento de fala ($WHISPER)"
-.venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('$WHISPER', device='cpu', compute_type='int8')" 2>/dev/null
+.venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('$WHISPER', device='cpu', compute_type='int8')" 2>/dev/null \
+  || echo "    (vai baixar quando o Ultron iniciar)"
 
 echo "==> Atalhos"
 cat > ultron.sh <<EOF
