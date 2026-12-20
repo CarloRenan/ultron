@@ -1,0 +1,7 @@
+.venv/
+vozes/
+config.env
+ultron.sh
+__pycache__/
+*.pyc
+LEIA-ME.md

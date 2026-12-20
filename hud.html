@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>ULTRON</title>
+<style>
+:root{--c:#ff3b2f;--c2:#ff8a3d;--dim:rgba(255,70,50,.32);--txt:#ffd9d2}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;color:var(--txt);overflow:hidden;
+  font-family:"Rajdhani","Orbitron","Ubuntu","DejaVu Sans",sans-serif;text-transform:uppercase;letter-spacing:.12em}
+body{background:radial-gradient(circle at 50% 42%,#2b0b08 0%,#0c0607 46%,#050608 100%)}
+#grade{position:fixed;inset:0;pointer-events:none;
+  background-image:linear-gradient(rgba(255,60,40,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(255,60,40,.045) 1px,transparent 1px);
+  background-size:42px 42px}
+#scan{position:fixed;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(0,0,0,.16) 0 1px,transparent 1px 3px)}
+main{position:relative;display:grid;grid-template-columns:290px 1fr 290px;grid-template-rows:54px 1fr 200px;height:100vh;gap:14px;padding:14px 20px 18px}
+header{grid-column:1/4;display:flex;align-items:center;justify-content:space-between;gap:20px;border-bottom:1px solid var(--dim);padding-bottom:8px}
+.logo{font-size:26px;font-weight:700;color:var(--c);text-shadow:0 0 14px var(--c);letter-spacing:.3em}
+.logo small{font-size:11px;color:var(--txt);opacity:.55;margin-left:14px;letter-spacing:.2em}
+#ouvi{flex:1;font-size:12px;opacity:.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-transform:none;letter-spacing:.03em;text-align:center}
+#conexao{display:flex;align-items:center;gap:10px;font-size:12px}
+.ponto{width:9px;height:9px;border-radius:50%;background:var(--c);box-shadow:0 0 10px var(--c);animation:pisca 1.6s infinite}
+.ponto.off{background:#555;box-shadow:none;animation:none}
+@keyframes pisca{50%{opacity:.3}}
+.painel{position:relative;border:1px solid var(--dim);background:linear-gradient(180deg,rgba(45,9,7,.5),rgba(10,4,5,.3));padding:13px 15px}
+.painel::before,.painel::after{content:"";position:absolute;width:14px;height:14px;border:2px solid var(--c)}
+.painel::before{top:-2px;left:-2px;border-right:0;border-bottom:0}
+.painel::after{bottom:-2px;right:-2px;border-left:0;border-top:0}
+.titulo{font-size:10px;color:var(--c2);margin-bottom:10px;display:flex;justify-content:space-between;opacity:.9}
+.titulo::after{content:"///";opacity:.5}
+#esq,#dir{display:flex;flex-direction:column;gap:14px;grid-row:2/4;min-height:0}
+#relogio{font-size:50px;font-weight:700;color:#fff;text-shadow:0 0 18px var(--c);letter-spacing:.05em;line-height:1}
+#relogio span{font-size:22px;color:var(--c);margin-left:6px}
+#dia{font-size:14px;color:var(--c2);margin-top:8px}
+#data{font-size:13px;opacity:.75;margin-top:2px}
+.gauges{display:grid;grid-template-columns:1fr 1fr;gap:6px 8px}
+.g{text-align:center;font-size:10px;opacity:.95}
+.g svg{width:100%;max-width:104px;display:block;margin:0 auto 2px}
+.g .arc{transition:stroke-dashoffset .8s ease;filter:drop-shadow(0 0 4px var(--c))}
+.linha{display:flex;justify-content:space-between;font-size:11px;padding:6px 0;border-bottom:1px dashed rgba(255,70,50,.16)}
+.linha span:last-child{color:#fff}
+.barra{height:5px;background:rgba(255,255,255,.07);margin:6px 0 2px}
+.barra i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--c),var(--c2));box-shadow:0 0 8px var(--c);transition:width .8s}
+#centro{grid-column:2;grid-row:2;position:relative;min-height:0}
+#core{position:absolute;inset:0;width:100%;height:100%}
+#conversa{grid-column:2;grid-row:3;display:flex;flex-direction:column;min-height:0}
+#log{flex:1;overflow-y:auto;font-size:14px;text-transform:none;letter-spacing:.02em;line-height:1.45;padding-right:6px}
+#log::-webkit-scrollbar{width:4px}#log::-webkit-scrollbar-thumb{background:var(--dim)}
+.l{margin:4px 0}.l b{font-size:10px;letter-spacing:.2em;margin-right:10px;text-transform:uppercase}
+.voce b{color:#ffb39e}.ultron{color:#fff}.ultron b{color:var(--c);text-shadow:0 0 6px var(--c)}.sistema{opacity:.5;font-size:12px}
+#entrada{margin-top:9px;display:flex;gap:8px}
+#entrada input{flex:1;background:rgba(0,0,0,.45);border:1px solid var(--dim);color:#fff;padding:9px 12px;font:inherit;font-size:14px;text-transform:none;letter-spacing:.03em;outline:none}
+#entrada input:focus{border-color:var(--c);box-shadow:0 0 10px rgba(255,60,40,.3)}
+#entrada button{background:rgba(255,59,47,.15);border:1px solid var(--c);color:#fff;font:inherit;font-size:12px;padding:0 16px;cursor:pointer;letter-spacing:.2em}
+#entrada button:hover{background:rgba(255,59,47,.35)}
+.apps{display:flex;flex-direction:column;gap:2px}
+.app{display:flex;align-items:center;gap:10px;background:none;border:0;color:var(--txt);font:inherit;font-size:13px;cursor:pointer;padding:7px 2px;text-align:left;letter-spacing:.16em}
+.app::before{content:"";flex:none;width:8px;height:8px;border:2px solid var(--c);border-radius:50%;transition:.2s}
+.app::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--dim),transparent)}
+.app:hover{color:#fff;text-shadow:0 0 8px var(--c)}
+.app:hover::before{background:var(--c);box-shadow:0 0 10px var(--c)}
+#dir .painel:last-child{flex:1}
+@media (max-height:820px){main{grid-template-rows:48px 1fr 165px;gap:10px}#relogio{font-size:40px}.g svg{max-width:84px}.app{padding:5px 2px}}
+</style>
+</head>
+<body>
+<div id="grade"></div>
+<main>
+  <header>
+    <div class="logo">ULTRON<small>SISTEMA PESSOAL // UBUNTU</small></div>
+    <div id="ouvi"></div>
+    <div id="conexao"><div class="ponto" id="pontoCon"></div><span id="txtCon">CONECTANDO</span></div>
+  </header>
+
+  <section id="esq">
+    <div class="painel">
+      <div class="titulo">TEMPO</div>
+      <div id="relogio">--:--<span>--</span></div>
+      <div id="dia">---</div>
+      <div id="data">---</div>
+    </div>
+    <div class="painel">
+      <div class="titulo">DIAGNÓSTICO</div>
+      <div class="gauges">
+        <div class="g" id="gCpu"></div><div class="g" id="gRam"></div>
+        <div class="g" id="gTemp"></div><div class="g" id="gBat"></div>
+      </div>
+    </div>
+    <div class="painel">
+      <div class="titulo">ARMAZENAMENTO</div>
+      <div class="linha"><span>DISCO /</span><span id="disco">--</span></div>
+      <div class="barra"><i id="barraDisco"></i></div>
+      <div class="linha"><span>MEMÓRIA</span><span id="memTxt">--</span></div>
+      <div class="linha"><span>ATIVO HÁ</span><span id="uptime">--</span></div>
+    </div>
+  </section>
+
+  <section id="centro"><canvas id="core"></canvas></section>
+
+  <section id="conversa" class="painel">
+    <div class="titulo">REGISTRO DE COMUNICAÇÃO</div>
+    <div id="log"></div>
+    <form id="entrada"><input id="cmd" placeholder="Digite um comando para o Ultron..." autocomplete="off"><button>ENVIAR</button></form>
+  </section>
+
+  <section id="dir">
+    <div class="painel">
+      <div class="titulo">STATUS</div>
+      <div class="linha"><span>CÉREBRO</span><span id="cerebro">--</span></div>
+      <div class="linha"><span>MODELO</span><span id="modelo">--</span></div>
+      <div class="linha"><span>ÚLTIMA RESPOSTA</span><span id="origem">--</span></div>
+      <div class="linha"><span>REDE</span><span id="rede">--</span></div>
+      <div class="linha"><span>MICROFONE</span><span id="mic">--</span></div>
+      <div class="linha"><span>VERSÃO</span><span id="versao">--</span></div>
+    </div>
+    <div class="painel">
+      <div class="titulo">MÓDULOS</div>
+      <div class="apps" id="apps"></div>
+    </div>
+  </section>
+</main>
+<div id="scan"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const DIAS = ["DOMINGO","SEGUNDA-FEIRA","TERÇA-FEIRA","QUARTA-FEIRA","QUINTA-FEIRA","SEXTA-FEIRA","SÁBADO"];
+const MESES = ["JAN","FEV","MAR","ABR","MAI","JUN","JUL","AGO","SET","OUT","NOV","DEZ"];
+const p2 = n => String(n).padStart(2,"0");
+
+/* ---------- relógio ---------- */
+function relogio(){
+  const d = new Date();
+  $("relogio").innerHTML = `${p2(d.getHours())}:${p2(d.getMinutes())}<span>${p2(d.getSeconds())}</span>`;
+  $("dia").textContent = DIAS[d.getDay()];
+  $("data").textContent = `${p2(d.getDate())} ${MESES[d.getMonth()]} ${d.getFullYear()}`;
+}
+setInterval(relogio, 250); relogio();
+
+/* ---------- medidores ---------- */
+const C = 2*Math.PI*40;
+function criarGauge(id, rotulo){
+  let ticks = "";
+  for(let i=0;i<40;i++){const a=i/40*2*Math.PI; const r1=46, r2=i%5?44.5:43;
+    ticks += `<line x1="${50+r1*Math.cos(a)}" y1="${50+r1*Math.sin(a)}" x2="${50+r2*Math.cos(a)}" y2="${50+r2*Math.sin(a)}" stroke="rgba(255,90,60,${i%5?.25:.6})" stroke-width="1"/>`;}
+  $(id).innerHTML = `<svg viewBox="0 0 100 100">${ticks}
+    <circle cx="50" cy="50" r="40" fill="none" stroke="rgba(255,70,50,.13)" stroke-width="5"/>
+    <circle class="arc" cx="50" cy="50" r="40" fill="none" stroke="#ff3b2f" stroke-width="5" stroke-linecap="butt"
+      stroke-dasharray="${C}" stroke-dashoffset="${C}" transform="rotate(-90 50 50)"/>
+    <circle cx="50" cy="50" r="31" fill="none" stroke="rgba(255,70,50,.2)" stroke-dasharray="2 3"/>
+    <text class="v" x="50" y="55" text-anchor="middle" fill="#fff" font-size="17" font-weight="700">--</text>
+  </svg>${rotulo}`;
+}
+function gauge(id, pct, texto){
+  const el = $(id); if(!el) return;
+  el.querySelector(".arc").style.strokeDashoffset = C*(1-Math.max(0,Math.min(100,pct||0))/100);
+  el.querySelector(".v").textContent = texto;
+}
+criarGauge("gCpu","CPU"); criarGauge("gRam","RAM"); criarGauge("gTemp","TEMP"); criarGauge("gBat","BATERIA");
+
+function stats(s){
+  gauge("gCpu", s.cpu, s.cpu+"%");
+  gauge("gRam", s.ram, s.ram+"%");
+  if(s.temp!=null) gauge("gTemp", s.temp, s.temp+"°");
+  if(s.bat!=null) gauge("gBat", s.bat, s.bat+"%");
+  $("disco").textContent = `${s.disco}% · ${s.disco_livre} GB LIVRES`;
+  $("barraDisco").style.width = s.disco+"%";
+  $("memTxt").textContent = `${s.ram_usada} / ${s.ram_total} GB`;
+  const h = Math.floor(s.uptime/3600), m = Math.floor(s.uptime%3600/60);
+  $("uptime").textContent = `${h}H ${p2(m)}M`;
+  $("rede").textContent = s.rede ? "ONLINE" : "OFFLINE";
+}
+
+/* ---------- info / apps ---------- */
+function info(i){
+  if(i.cerebro) $("cerebro").textContent = i.cerebro;
+  if(i.modelo) $("modelo").textContent = i.modelo;
+  if(i.origem) $("origem").textContent = i.origem;
+  if(i.mic) $("mic").textContent = i.mic;
+  if(i.versao) $("versao").textContent = i.versao;
+  if(i.apps){
+    $("apps").innerHTML = "";
+    i.apps.forEach(([rotulo, chave]) => {
+      const b = document.createElement("button");
+      b.className = "app"; b.textContent = rotulo;
+      b.onclick = () => fetch("/app",{method:"POST",body:JSON.stringify({nome:chave})});
+      $("apps").appendChild(b);
+    });
+  }
+}
+
+/* ---------- conversa ---------- */
+function addMsg(quem, texto){
+  if(quem === "ouvido"){ $("ouvi").textContent = "ouvi: " + texto; return; }
+  const div = document.createElement("div");
+  div.className = "l " + quem;
+  const nomes = {voce:"VOCÊ", ultron:"ULTRON", sistema:"SISTEMA"};
+  div.innerHTML = `<b>${nomes[quem]||quem} ›</b>`;
+  div.appendChild(document.createTextNode(texto));
+  $("log").appendChild(div);
+  while($("log").children.length > 60) $("log").firstChild.remove();
+  $("log").scrollTop = $("log").scrollHeight;
+}
+$("entrada").onsubmit = e => {
+  e.preventDefault();
+  const t = $("cmd").value.trim(); if(!t) return;
+  fetch("/comando",{method:"POST",body:JSON.stringify({texto:t})});
+  $("cmd").value = "";
+};
+
+/* ---------- núcleo animado ---------- */
+const cv = $("core"), g = cv.getContext("2d");
+let W=0, H=0, R=0;
+function ajustar(){
+  const r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  cv.width = r.width*d; cv.height = r.height*d; g.setTransform(d,0,0,d,0,0);
+  W = r.width; H = r.height; R = Math.min(W, H)/2*0.94;
+}
+addEventListener("resize", ajustar); ajustar();
+
+const N = 150, pts = [];
+for(let i=0;i<N;i++){ const y = 1 - i/(N-1)*2, r = Math.sqrt(1-y*y), th = i*2.39996;
+  pts.push([Math.cos(th)*r, y, Math.sin(th)*r]); }
+const pares = [];
+for(let i=0;i<N;i++) for(let j=i+1;j<N;j++){
+  const dx=pts[i][0]-pts[j][0], dy=pts[i][1]-pts[j][1], dz=pts[i][2]-pts[j][2];
+  if(dx*dx+dy*dy+dz*dz < 0.115) pares.push([i,j]);
+}
+
+const CORES = {aguardando:[255,59,47], ouvindo:[255,120,60], transcrevendo:[255,150,60], pensando:[255,180,70], falando:[255,85,55]};
+const ROTULOS = {aguardando:"AGUARDANDO", ouvindo:"OUVINDO", transcrevendo:"PROCESSANDO VOZ", pensando:"PENSANDO", falando:"FALANDO"};
+let estado = "aguardando", cor = CORES.aguardando.slice(), nivel = 0, alvo = 0, giro = 0, ultimo = 0;
+
+function arco(r, ini, tam, lw, a){
+  g.beginPath(); g.arc(0,0,r,ini,ini+tam); g.lineWidth = lw; g.strokeStyle = rgba(a); g.stroke();
+}
+function rgba(a){ return `rgba(${cor[0]|0},${cor[1]|0},${cor[2]|0},${a})`; }
+
+function frame(ts){
+  const t = ts/1000, dt = Math.min(0.05, t-ultimo); ultimo = t;
+  const meta = CORES[estado] || CORES.aguardando;
+  for(let k=0;k<3;k++) cor[k] += (meta[k]-cor[k])*0.08;
+  nivel += (alvo-nivel)*0.3; alvo *= 0.9;
+  const vel = estado==="pensando" ? 4 : estado==="transcrevendo" ? 2.5 : 1;
+  giro += dt*vel;
+
+  g.clearRect(0,0,W,H);
+  g.save(); g.translate(W/2, H/2);
+
+  // anel externo de marcações
+  g.save(); g.rotate(giro*0.04);
+  for(let i=0;i<180;i++){
+    const a = i/180*2*Math.PI, longo = i%15===0, l = longo?13:(i%5===0?7:3);
+    g.strokeStyle = rgba(longo?.85:.28); g.lineWidth = longo?2:1;
+    g.beginPath(); g.moveTo(Math.cos(a)*R, Math.sin(a)*R); g.lineTo(Math.cos(a)*(R-l), Math.sin(a)*(R-l)); g.stroke();
+  }
+  g.restore();
+
+  // arcos girando
+  g.save(); g.rotate(giro*0.35); arco(R*0.9,0,1.1,4,.8); arco(R*0.9,Math.PI,0.6,4,.55); arco(R*0.9,2.2,0.15,4,.9); g.restore();
+  g.save(); g.rotate(-giro*0.6); arco(R*0.84,0,2.2,1.5,.45); arco(R*0.84,3.4,1.2,1.5,.45); g.restore();
+
+  // anel segmentado
+  g.save(); g.rotate(-giro*0.12);
+  for(let i=0;i<48;i++){ const a=i/48*2*Math.PI; arco(R*0.77, a, 2*Math.PI/48*0.7, 7, (i%6===0)?.75:.18); }
+  g.restore();
+
+  // barras de áudio
+  const rb = R*0.6, nb = 90;
+  g.save(); g.shadowColor = rgba(1); g.shadowBlur = 8;
+  for(let i=0;i<nb;i++){
+    const a = i/nb*2*Math.PI - Math.PI/2;
+    const onda = 0.55 + 0.45*Math.sin(i*1.3 + t*11) * Math.sin(i*0.37 - t*5);
+    const h = 3 + nivel*R*0.2*onda + (estado==="pensando" ? 6*(0.5+0.5*Math.sin(i*0.5 - t*8)) : 0);
+    g.strokeStyle = rgba(.45 + nivel*.55); g.lineWidth = 2.2;
+    g.beginPath(); g.moveTo(Math.cos(a)*rb, Math.sin(a)*rb); g.lineTo(Math.cos(a)*(rb+h), Math.sin(a)*(rb+h)); g.stroke();
+  }
+  g.restore();
+  g.beginPath(); g.arc(0,0,rb-6,0,2*Math.PI); g.lineWidth=1; g.strokeStyle=rgba(.5); g.stroke();
+  g.save(); g.rotate(giro*0.25); g.setLineDash([2,6]); g.beginPath(); g.arc(0,0,rb-14,0,2*Math.PI); g.strokeStyle=rgba(.35); g.stroke(); g.restore();
+
+  // esfera de rede
+  const ry = giro*0.45, rx = 0.35 + Math.sin(t*0.3)*0.15;
+  const cy = Math.cos(ry), sy = Math.sin(ry), cxr = Math.cos(rx), sx = Math.sin(rx);
+  const esc = R*0.3*(1 + nivel*0.12), proj = [];
+  for(const [x,y,z] of pts){
+    const x1 = x*cy + z*sy, z1 = -x*sy + z*cy;
+    const y2 = y*cxr - z1*sx, z2 = y*sx + z1*cxr;
+    const f = 3.5/(3.5 + z2);
+    proj.push([x1*esc*f, y2*esc*f, z2]);
+  }
+  g.lineWidth = 1;
+  for(const [i,j] of pares){
+    const d = (proj[i][2]+proj[j][2])/2, a = 0.08 + (1-d)*0.25 + nivel*0.25;
+    g.strokeStyle = rgba(a); g.beginPath(); g.moveTo(proj[i][0],proj[i][1]); g.lineTo(proj[j][0],proj[j][1]); g.stroke();
+  }
+  for(const [x,y,z] of proj){
+    const a = 0.3 + (1-z)*0.35; g.fillStyle = rgba(a);
+    g.beginPath(); g.arc(x,y,1.1+(1-z)*1.1,0,2*Math.PI); g.fill();
+  }
+
+  // núcleo brilhante
+  const rn = R*(0.09 + nivel*0.06 + 0.008*Math.sin(t*3));
+  const grad = g.createRadialGradient(0,0,0,0,0,rn*2.6);
+  grad.addColorStop(0,"rgba(255,245,235,.95)"); grad.addColorStop(0.25,rgba(.85)); grad.addColorStop(1,rgba(0));
+  g.fillStyle = grad; g.beginPath(); g.arc(0,0,rn*2.6,0,2*Math.PI); g.fill();
+
+  // textos
+  g.textAlign = "center"; g.fillStyle = rgba(1); g.shadowColor = rgba(1); g.shadowBlur = 12;
+  g.font = `700 ${Math.max(14,R*0.075)}px Rajdhani, Orbitron, Ubuntu, sans-serif`;
+  g.fillText("U L T R O N", 0, R*0.5);
+  g.shadowBlur = 0; g.fillStyle = "rgba(255,225,215,.75)";
+  g.font = `600 ${Math.max(10,R*0.04)}px Rajdhani, Ubuntu, sans-serif`;
+  g.fillText(ROTULOS[estado] || estado.toUpperCase(), 0, R*0.5 + Math.max(16,R*0.07));
+
+  g.restore();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ---------- eventos do Ultron ---------- */
+function conectar(){
+  const es = new EventSource("/eventos");
+  es.onopen = () => { $("pontoCon").classList.remove("off"); $("txtCon").textContent = "ONLINE"; };
+  es.onerror = () => { $("pontoCon").classList.add("off"); $("txtCon").textContent = "DESCONECTADO"; };
+  es.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if(m.tipo === "estado") estado = m.valor;
+    else if(m.tipo === "nivel") alvo = Math.max(alvo, m.valor);
+    else if(m.tipo === "msg") addMsg(m.quem, m.texto);
+    else if(m.tipo === "info") info(m);
+    else if(m.tipo === "stats") stats(m);
+  };
+}
+conectar();
+</script>
+</body>
+</html>
