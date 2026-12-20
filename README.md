@@ -41,7 +41,16 @@ Fale "Ultron, ..." ou digite no campo da interface:
 - **Energia** (pede confirmação): "bloqueia a tela", "suspende o computador", "desliga o computador"
 - **Outros**: "que horas são?", "repete", "fala mais devagar", "reinicia o Ultron", "o que você sabe fazer?"
 
-Para ensinar sites novos, edite `~/ultron/sites.txt`.
+## Mais inteligente
+
+- **Pedidos do seu jeito:** quando as regras não entendem um pedido de ação ("dá uma olhada no YouTube em vídeos de eletrônica"), a IA traduz o pedido em ações e o Ultron executa. Com a chave do Groq isso leva menos de 1 segundo; só com o modelo local, alguns segundos.
+- **Vários pedidos de uma vez:** "abre o Spotify e aumenta o volume".
+- **Educado também funciona:** "pode abrir o YouTube?", "por favor pausa a música".
+- **Atalhos que você ensina:** abra uma página (por exemplo, uma conversa do ChatGPT), copie o endereço e diga "salva o link copiado como TCC". Depois é só dizer "abre a conversa do TCC".
+- **Memória:** "lembra que meu aniversário é em março". Ele usa isso nas respostas. "O que você sabe sobre mim?" mostra tudo; "esquece que..." apaga.
+- **Respostas mais certas:** perguntas como "quem foi Santos Dumont?" ou "o que é um laser?" usam o resumo da Wikipédia quando há internet.
+
+Para ensinar sites novos à mão, edite `~/ultron/sites.txt`.
 
 ## Configurar
 

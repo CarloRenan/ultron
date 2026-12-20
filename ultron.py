@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import urllib.parse
 import wave
 from collections import deque
 
@@ -56,10 +57,11 @@ import numpy as np  # noqa: E402
 import requests  # noqa: E402
 import sounddevice as sd  # noqa: E402
 
-from habilidades import Habilidades, limpar, parece_comando  # noqa: E402
+from habilidades import (Habilidades, Resposta, carregar_memoria, dividir_comandos, limpar,  # noqa: E402
+                         parece_acao, parece_comando)
 from hud import HUD  # noqa: E402
 
-VERSAO = "7"
+VERSAO = "8"
 
 # ---------- Configurações (mude em config.env) ----------
 WHISPER_MODELO = os.environ.get("ULTRON_WHISPER", "small")         # tiny, base, small, medium
@@ -88,7 +90,7 @@ SISTEMA = (
     "porque a resposta será falada em voz alta. Nunca use listas, markdown, emojis ou palavras em inglês. "
     "Personalidade: confiante e levemente irônico, mas útil. "
     "Ações como abrir apps, lembretes e volume são feitas por outra parte do sistema; se alguém pedir uma ação "
-    "e ela chegou até você, diga que ainda não sabe fazer isso, sem fingir que fez. Agora é {agora}."
+    "e ela chegou até você, diga que ainda não sabe fazer isso, sem fingir que fez.{memoria} Agora é {agora}."
 )
 
 DIAS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
@@ -110,7 +112,9 @@ def agora_texto():
 
 
 def sistema():
-    return SISTEMA.format(usuario=f" do {USUARIO}" if USUARIO else "", agora=agora_texto())
+    fatos = carregar_memoria()
+    memoria = (" O que você sabe sobre o usuário (use quando ajudar): " + "; ".join(fatos)[:1500] + ".") if fatos else ""
+    return SISTEMA.format(usuario=f" do {USUARIO}" if USUARIO else "", memoria=memoria, agora=agora_texto())
 
 
 def texto_para_fala(t):
@@ -658,11 +662,29 @@ def perguntar_local(historico):
     return txt if txt and not parece_raciocinio(txt) else "Me enrolei. Pode perguntar de novo?"
 
 
+def com_wikipedia(historico):
+    """Se a última pergunta for de conhecimento ('quem foi', 'o que é'), junta o resumo da Wikipédia."""
+    if not historico or historico[-1].get("role") != "user" or not internet_rapida():
+        return historico
+    pergunta = historico[-1]["content"]
+    if "Informações da Wikipédia" in pergunta:
+        return historico
+    ctx = contexto_wikipedia(pergunta)
+    if not ctx:
+        return historico
+    print(f"[wikipédia] {ctx[0]}")
+    novo = [dict(m) for m in historico]
+    novo[-1]["content"] = (f"{pergunta}\n\n(Informações da Wikipédia sobre {ctx[0]}; use para responder certo, "
+                           f"com suas palavras e em no máximo duas frases: {ctx[1]})")
+    return novo
+
+
 def frases_resposta(historico, info):
     """Usa a nuvem se houver chave e internet; senão o modelo local. Devolve frases."""
     t0 = time.time()
     prov = provedor_nuvem()
     if prov and tem_internet():
+        historico = com_wikipedia(historico)
         txt = ""
         try:
             txt = encurtar(limpar_resposta(perguntar_nuvem(prov, historico)))
@@ -675,6 +697,7 @@ def frases_resposta(historico, info):
             return
     info["origem"] = "local"
     primeira = True
+    historico = com_wikipedia(historico)
     try:
         for frase in frases_ollama(historico):
             if primeira:
@@ -684,6 +707,118 @@ def frases_resposta(historico, info):
     except Raciocinio:
         print("[aviso] o modelo começou a raciocinar; pedindo resposta direta")
         yield from dividir_frases(perguntar_local(historico))
+
+
+# ---------- Entender pedidos de ação com a IA ----------
+PROMPT_ACOES = """Você transforma pedidos falados em português em ações de um assistente de computador.
+Responda só com JSON: {"acoes": [{"acao": "...", "alvo": "...", "detalhe": "...", "valor": "..."}]}
+Ações:
+- abrir: alvo = app ou site; detalhe = página, conversa ou parte específica, se houver
+- fechar: alvo = app
+- pesquisar: alvo = o que pesquisar; detalhe = google ou youtube
+- tocar: alvo = música, artista ou estilo; detalhe = youtube ou spotify
+- perguntar_ia: alvo = a pergunta; detalhe = chatgpt, claude ou gemini
+- volume: valor = +10, -10, número de 0 a 100, mudo ou som
+- brilho: valor = +, - ou número
+- musica: valor = pausar, continuar, proxima ou anterior
+- lembrete: alvo = do que lembrar; valor = quando (10 minutos, meia hora, às 15h)
+- nota: alvo = texto para anotar
+- clima: detalhe = hoje ou amanha
+- nenhuma: pergunta, conversa ou pedido que nenhuma ação faz
+No máximo 3 ações. Campos sem valor ficam "". Nunca invente app ou site que o usuário não pediu."""
+
+EXEMPLOS_ACOES = [
+    ("abra o navegador no site do ChatGPT na conversa do TCC",
+     [{"acao": "abrir", "alvo": "ChatGPT", "detalhe": "conversa do TCC", "valor": ""}]),
+    ("bota um som do Coldplay no Spotify e aumenta o volume",
+     [{"acao": "tocar", "alvo": "Coldplay", "detalhe": "spotify", "valor": ""},
+      {"acao": "volume", "alvo": "", "detalhe": "", "valor": "+10"}]),
+    ("me avisa daqui a meia hora pra tirar a roupa do varal",
+     [{"acao": "lembrete", "alvo": "tirar a roupa do varal", "detalhe": "", "valor": "meia hora"}]),
+    ("qual a capital da França?", [{"acao": "nenhuma", "alvo": "", "detalhe": "", "valor": ""}]),
+]
+
+ESQUEMA_ACOES = {
+    "type": "object",
+    "properties": {"acoes": {"type": "array", "maxItems": 3, "items": {
+        "type": "object",
+        "properties": {
+            "acao": {"type": "string", "enum": ["abrir", "fechar", "pesquisar", "tocar", "perguntar_ia", "volume",
+                                                "brilho", "musica", "lembrete", "nota", "clima", "nenhuma"]},
+            "alvo": {"type": "string"}, "detalhe": {"type": "string"}, "valor": {"type": "string"}},
+        "required": ["acao", "alvo", "detalhe", "valor"]}}},
+    "required": ["acoes"],
+}
+
+
+def entender_acao(texto):
+    """Pede à IA para transformar um pedido em ações. Devolve a lista (vazia se for só conversa)."""
+    msgs = [{"role": "system", "content": PROMPT_ACOES}]
+    for pedido, acoes in EXEMPLOS_ACOES:
+        msgs += [{"role": "user", "content": pedido},
+                 {"role": "assistant", "content": json.dumps({"acoes": acoes}, ensure_ascii=False)}]
+    msgs.append({"role": "user", "content": texto})
+    t0 = time.time()
+    try:
+        conteudo = None
+        if os.environ.get("GROQ_API_KEY") and internet_rapida():
+            try:
+                modelo = modelo_groq()
+                payload = {"model": modelo, "messages": msgs, "temperature": 0, "max_tokens": 300,
+                           "response_format": {"type": "json_object"}}
+                if "gpt-oss" in modelo:
+                    payload["reasoning_effort"] = "low"
+                r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+                                  headers={"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"},
+                                  json=payload, timeout=10)
+                r.raise_for_status()
+                conteudo = r.json()["choices"][0]["message"].get("content")
+            except Exception as e:
+                print(f"[groq] não entendeu pela nuvem, tentando local: {e}")
+        if conteudo is None:
+            r = requests.post(f"{OLLAMA_URL}/api/chat", json={
+                "model": OLLAMA_MODELO, "messages": msgs, "format": ESQUEMA_ACOES, "stream": False,
+                "keep_alive": -1, "options": {"temperature": 0, "num_predict": 160, "num_ctx": 2048}}, timeout=90)
+            r.raise_for_status()
+            conteudo = r.json()["message"]["content"]
+        dados = json.loads(conteudo)
+        acoes = [a for a in dados.get("acoes", []) if isinstance(a, dict) and a.get("acao") not in (None, "", "nenhuma")]
+        print(f"[ia entendeu em {time.time() - t0:.1f}s] {acoes if acoes else 'nenhuma ação'}")
+        return acoes
+    except Exception as e:
+        print(f"[ia] não consegui entender o pedido: {e}")
+        return []
+
+
+# ---------- Wikipédia para perguntas de conhecimento ----------
+PADRAO_SABER = re.compile(
+    r"^(quem (e|eh|foi|sao|eram|era)|o que (e|eh|foi|sao|significa|era)|o que quer dizer|"
+    r"qual (e|foi) (a|o) (historia|origem|significado) (de|do|da|dos|das)|me (fala|explica|conta) (sobre|o que e|"
+    r"quem foi|quem e|a historia de|a historia do|a historia da)|fala sobre|explica)\s+(.+)$")
+UA = {"User-Agent": "Ultron/8 (assistente pessoal; https://github.com/CarloRenan/ultron)"}
+
+
+def contexto_wikipedia(pergunta):
+    m = PADRAO_SABER.match(limpar(pergunta))
+    if not m:
+        return None
+    termo = re.sub(r"\s+(pra mim|para mim|por favor|ultron|rapidinho)$", "", m.group(m.lastindex)).strip()
+    termo = re.sub(r"^(o|a|os|as|um|uma)\s+", "", termo)
+    if len(termo) < 3:
+        return None
+    try:
+        busca = requests.get("https://pt.wikipedia.org/w/api.php", headers=UA, timeout=3, params={
+            "action": "query", "list": "search", "srsearch": termo, "format": "json", "srlimit": 1}).json()
+        achados = busca.get("query", {}).get("search", [])
+        if not achados:
+            return None
+        titulo = achados[0]["title"]
+        resumo = requests.get("https://pt.wikipedia.org/api/rest_v1/page/summary/"
+                              + urllib.parse.quote(titulo.replace(" ", "_")), headers=UA, timeout=3).json()
+        texto = (resumo.get("extract") or "").strip()
+        return (titulo, texto[:900]) if texto else None
+    except Exception:
+        return None
 
 
 def modelos_instalados():
@@ -841,11 +976,42 @@ def diagnostico():
 
 
 # ---------- Processar um comando ----------
+def juntar_respostas(rs):
+    if any(r.pergunta_llm or r.sair for r in rs):
+        return None
+    return Resposta(" ".join(r.falar for r in rs if r.falar),
+                    mostrar="\n\n".join(r.mostrar for r in rs if r.mostrar) or None)
+
+
+def entender(cmd, hab, direto=False):
+    """Regras primeiro (rápidas); depois vários pedidos na mesma frase; por fim a IA para pedidos de ação."""
+    partes = dividir_comandos(cmd)
+    if len(partes) > 1:
+        with hab.simulando():  # confere todas as partes antes de executar qualquer uma
+            entende_tudo = all(hab.interpretar(p, direto=direto) is not None for p in partes)
+        if entende_tudo:
+            junto = juntar_respostas([hab.interpretar(p, direto=direto) for p in partes])
+            if junto is not None:
+                return junto
+        # frase com vários pedidos que as regras não entenderam inteira: a IA separa melhor
+    else:
+        r = hab.interpretar(cmd, direto=direto)
+        if r is not None:
+            return r
+    if (direto and parece_comando(cmd)) or (not direto and (parece_acao(cmd) or len(partes) > 1)):
+        hud.estado("pensando")
+        acoes = entender_acao(cmd)
+        if acoes:
+            return hab.executar_acoes(acoes, direto=direto)
+    return None
+
+
 def processar(cmd, voz, ouvido, historico, hab, direto=False):
     """Executa um comando. Devolve False para desligar, True se fez algo, None se ignorou (modo direto)."""
     voz.velocidade = hab.velocidade
-    r = hab.interpretar(cmd, direto=direto)
+    r = entender(cmd, hab, direto=direto)
     if r is None and direto:
+        hud.estado("aguardando")
         return None
     hud.msg("voce", cmd)
     voz.velocidade = hab.velocidade

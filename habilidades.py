@@ -27,6 +27,8 @@ from hud import _ler_bateria, _ler_cpu, _ler_mem, _ler_temp
 BASE = os.path.dirname(os.path.abspath(__file__))
 ARQ_NOTAS = os.path.join(BASE, "notas.txt")
 ARQ_SITES = os.path.join(BASE, "sites.txt")
+ARQ_MEMORIA = os.path.join(BASE, "memoria.txt")
+APP_DOMINIOS = ("chatgpt.com", "chat.openai.com", "claude.ai", "gemini.google.com", "web.whatsapp.com")
 
 DIAS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
 MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
@@ -262,24 +264,82 @@ HESITACOES = {"e", "eh", "ah", "ahn", "ha", "hum", "hmm", "entao", "tipo", "oi",
 
 # Começos de frase que são claramente comandos (aceitos mesmo sem dizer "Ultron")
 COMECO_COMANDO = re.compile(
-    r"^(abre|abra|abrir|abri|fecha|feche|fechar|toca|toque|tocar|pausa|pause|pausar|para|pare|parar|continua|"
+    r"^(abre|abra|abrir|abri|abram|abrem|fecha|feche|fechar|fechem|toca|toque|tocar|pausa|pause|pausar|para|pare|parar|continua|"
     r"continue|proxima|pula|pular|aumenta|aumente|abaixa|abaixe|diminui|diminua|sobe|suba|baixa|baixe|volume|"
     r"brilho|silencia|muta|desmuta|volta o som|tira o som|me lembra|me lembre|me avisa|me avise|timer|"
     r"temporizador|pesquisa|pesquise|procura|procure|pergunta|pergunte|que horas|vai pro|vai para|entra no|"
     r"entra na|liga o som|musica anterior|o que (esta|ta|estou|to) (tocando|escutando|ouvindo))\b")
 
 
+EDUCACAO = re.compile(r"^((voce|vc|ultron) )?(pode|poderia|podia|consegue|conseguiria|da pra|dava pra|daria pra|"
+                      r"quero que voce|eu quero que voce|preciso que voce|por favor|por gentileza|faz o favor de|"
+                      r"faca o favor de|me faz um favor|tem como|teria como|sera que voce pode|sera que da pra)\s+")
+
+# Começos de frase com cara de pedido de ação (para chamar a IA quando as regras não entendem)
+COMECO_ACAO = re.compile(
+    COMECO_COMANDO.pattern[:-3] + r"|bota|coloca|coloque|poe|ponha|manda|mande|cria|crie|salva|salve|liga|ligue|"
+    r"desliga|desligue|entra|entre|vai|va|mostra|mostre|deixa|deixe|quero (ouvir|escutar|ver|abrir)|"
+    r"da uma olhada|procura|busca|busque|acessa|acesse|inicia|inicie|executa|execute|anota|anote|toca)\b")
+
+
 def tirar_hesitacoes(cmd):
-    """Tira 'é...', 'hum', 'então' do começo. Devolve (comando original sem elas, texto limpo)."""
-    t = limpar(cmd)
-    toks = t.split()
-    k = 0
-    while k < len(toks) - 1 and toks[k] in HESITACOES:
-        k += 1
-    if k:
-        cmd = resto_original(cmd, k)
+    """Tira 'é...', 'hum', 'pode', 'por favor' do começo. Devolve (comando original sem eles, texto limpo)."""
+    for _ in range(3):
         t = limpar(cmd)
-    return cmd, t
+        toks = t.split()
+        k = 0
+        while k < len(toks) - 1 and toks[k] in HESITACOES:
+            k += 1
+        m = EDUCACAO.match(" ".join(toks[k:]))
+        if m and len(toks) - k > len(m.group(0).split()):
+            k += len(m.group(0).split())
+        if not k:
+            return cmd, t
+        cmd = resto_original(cmd, k)
+    return cmd, limpar(cmd)
+
+
+def parece_acao(cmd):
+    _, t = tirar_hesitacoes(cmd)
+    return bool(t) and bool(COMECO_ACAO.match(t))
+
+
+VERBOS_DIVISAO = ("abre", "abra", "abram", "fecha", "feche", "toca", "toque", "bota", "coloca", "pesquisa",
+                  "pesquise", "procura", "aumenta", "aumente", "abaixa", "abaixe", "diminui", "diminua", "pausa",
+                  "pause", "para", "pare", "liga", "desliga", "anota", "pergunta", "volume", "brilho", "silencia",
+                  "continua", "proxima", "vai", "entra", "mostra", "manda", "cria", "deixa", "deixe", "poe")
+
+
+def dividir_comandos(cmd):
+    """'abre o Spotify e toca Coldplay' -> ['abre o Spotify', 'toca Coldplay']."""
+    palavras = list(re.finditer(r"\d{1,2}:\d{2}|[^\W_]+", cmd))
+    norm = [limpar(m.group()) for m in palavras]
+    cortes = []
+    for i, w in enumerate(norm[:-1]):
+        if w in ("e", "depois", "tambem") and i > 1:
+            j = i + 1
+            while j < len(norm) and norm[j] in ("depois", "tambem", "e"):
+                j += 1
+            seguinte = norm[j] if j < len(norm) else ""
+            dois = " ".join(norm[j:j + 2])
+            if seguinte in VERBOS_DIVISAO or dois in ("me lembra", "me avisa"):
+                cortes.append((palavras[i].start(), palavras[j].start()))
+    if not cortes:
+        return [cmd]
+    partes, inicio = [], 0
+    for fim_parte, comeco in cortes:
+        partes.append(cmd[inicio:fim_parte].strip(" ,;"))
+        inicio = comeco
+    partes.append(cmd[inicio:].strip(" ,;"))
+    return [p for p in partes if p]
+
+
+def carregar_memoria(limite=30):
+    if not os.path.exists(ARQ_MEMORIA):
+        return []
+    with open(ARQ_MEMORIA, encoding="utf-8") as f:
+        fatos = [l.strip()[2:] if l.startswith("- ") else l.strip() for l in f if l.strip()]
+    return fatos[-limite:]
 
 
 def parece_comando(cmd):
@@ -319,6 +379,9 @@ AJUDA_LISTA = """O QUE O ULTRON SABE FAZER
 • "lê o que eu copiei", "resume o que eu copiei", "traduz o que eu copiei"
 • "procura o arquivo relatório"
 • "bloqueia a tela", "suspende o computador", "desliga o computador"
+• "salva o link copiado como TCC" e depois "abre a conversa do TCC"
+• "lembra que meu aniversário é em março", "o que você sabe sobre mim?", "esquece que..."
+• "abre o Spotify e aumenta o volume" (vários pedidos de uma vez)
 • "que horas são?", "repete", "fala mais devagar"
 • "desligar" fecha o Ultron
 Comandos como "abre o Spotify" ou "pausa a música" funcionam mesmo sem dizer "Ultron".
@@ -350,8 +413,12 @@ _SITES_PADRAO = [
 ]
 
 
+NOMES_ATALHOS = {}
+
+
 def carregar_sites():
     sites = {}
+    NOMES_ATALHOS.clear()
     for nomes, url, como_app in _SITES_PADRAO:
         for n in nomes:
             sites[compacto(n)] = (url, como_app)
@@ -364,7 +431,8 @@ def carregar_sites():
                 nome, url = (x.strip() for x in linha.split("=", 1))
                 if not url.startswith("http"):
                     url = "https://" + url
-                sites[compacto(nome)] = (url, False)
+                sites[compacto(nome)] = (url, any(d in url for d in APP_DOMINIOS))
+                NOMES_ATALHOS[compacto(nome)] = nome
     return sites
 
 
@@ -662,16 +730,46 @@ class Habilidades:
         self.ultima = ""                     # última coisa falada, para "repete"
         self.reiniciar = False
         self.direto = False
+        self.simular = False                 # True: só confere se entende, sem executar nada
         self.velocidade = float(os.environ.get("ULTRON_VELOCIDADE_FALA", "1.0"))
         self._local = None
         self.ordem = [self.h_sair, self.h_ajuda, self.h_repetir, self.h_hora_data, self.h_energia,
-                      self.h_volume, self.h_brilho, self.h_midia, self.h_lembretes, self.h_notas,
+                      self.h_volume, self.h_brilho, self.h_midia, self.h_atalho, self.h_memoria,
+                      self.h_lembretes, self.h_notas,
                       self.h_clima, self.h_sistema, self.h_copiado, self.h_perguntar_ia,
                       self.h_arquivo, self.h_pesquisar, self.h_tocar, self.h_fechar, self.h_abrir,
                       self.h_velocidade]
 
     # ---------- utilidades ----------
+    SOMENTE_LEITURA = {("pactl", "get-sink-volume"), ("pactl", "get-default-source"), ("playerctl", "metadata"),
+                       ("xdg-user-dir",), ("xdg-settings",), ("wl-paste",), ("xclip",), ("xsel",)}
+
+    def simulando(self):
+        hab = self
+
+        class _Ctx:
+            def __enter__(self):
+                hab.simular = True
+
+            def __exit__(self, *a):
+                hab.simular = False
+        return _Ctx()
+
+    def lancar(self, cmd):
+        return True if self.simular else lancar(cmd)
+
+    def abrir_url(self, url, como_app=False):
+        return True if self.simular else abrir_url(url, como_app)
+
+    def abrir_app_item(self, item):
+        return True if self.simular else abrir_app_item(item)
+
     def rodar(self, cmd, timeout=5):
+        if self.simular and tuple(cmd[:2]) not in self.SOMENTE_LEITURA and (cmd[0],) not in self.SOMENTE_LEITURA:
+            return 0, ""
+        return self._rodar(cmd, timeout)
+
+    def _rodar(self, cmd, timeout=5):
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
             return r.returncode, r.stdout.strip()
@@ -682,7 +780,8 @@ class Habilidades:
         return shutil.which(programa) is not None
 
     def confirmar(self, pergunta, acao):
-        self.pendente = (acao, time.time() + 25)
+        if not self.simular:
+            self.pendente = (acao, time.time() + 25)
         return Resposta(pergunta)
 
     def esperando_resposta(self):
@@ -788,7 +887,9 @@ class Habilidades:
         return None
 
     def _energia(self, cmd, frase):
-        threading.Timer(2.5, lambda: lancar(cmd)).start()  # dá tempo de falar antes
+        if self.simular:
+            return frase
+        threading.Timer(2.5, lambda: self.lancar(cmd)).start()  # dá tempo de falar antes
         return frase
 
     # ---------- som ----------
@@ -929,18 +1030,21 @@ class Habilidades:
                 return None if self.direto else Resposta("Para quando? Diga, por exemplo: me lembra de beber água em 20 minutos.")
             return None
         texto = self._texto_lembrete(orig, norm, usados)
+        if self.simular:
+            return Resposta("ok")
         if not texto:
             self.lembretes.adicionar(segundos, f"Seu timer de {falar_duracao(segundos)} acabou.",
                                      f"Timer {falar_duracao(segundos)}")
             return Resposta(f"Timer de {falar_duracao(segundos)} começando agora.")
         self.lembretes.adicionar(segundos, f"Lembrete: {texto}.", texto)
+        verbo = re.match(r"^[a-z]+(ar|er|ir|or)\b", limpar(texto))
         if alvo:
             quando = hora_com_sufixo(alvo.hour, alvo.minute)
             prefixo = "À" if quando in ("meia-noite",) else "Ao" if quando == "meio-dia" else "Às"
             if quando == "uma hora" or quando.startswith("uma e"):
                 prefixo = "À"
-            return Resposta(f"Combinado. {prefixo} {quando} eu te lembro de {texto}.")
-        return Resposta(f"Combinado. Daqui a {falar_duracao(segundos)} eu te lembro de {texto}.")
+            return Resposta(f"Combinado. {prefixo} {quando} eu te lembro " + (f"de {texto}." if verbo else f"disto: {texto}."))
+        return Resposta(f"Combinado. Daqui a {falar_duracao(segundos)} eu te lembro " + (f"de {texto}." if verbo else f"disto: {texto}."))
 
     @staticmethod
     def _texto_lembrete(orig, norm, usados):
@@ -964,8 +1068,9 @@ class Habilidades:
             texto = resto_original(cmd, len(m.group(0).split()))
             if not texto:
                 return Resposta("O que eu anoto? Diga, por exemplo: anota comprar pão.")
-            with open(ARQ_NOTAS, "a", encoding="utf-8") as f:
-                f.write(f"{datetime.datetime.now():%d/%m/%Y %H:%M} - {texto}\n")
+            if not self.simular:
+                with open(ARQ_NOTAS, "a", encoding="utf-8") as f:
+                    f.write(f"{datetime.datetime.now():%d/%m/%Y %H:%M} - {texto}\n")
             return Resposta("Anotado.")
         if re.search(r"\bnotas\b|\banotacoes\b", t) and re.search(r"\b(le|ler|leia|quais|mostra|mostrar|minhas|tenho)\b", t) \
                 and not re.search(r"\b(apaga|apagar|limpa|limpar)\b", t):
@@ -1155,7 +1260,7 @@ class Habilidades:
             url, nome = "https://chatgpt.com/", "ChatGPT"
             if pergunta:
                 url += "?q=" + urllib.parse.quote(pergunta)
-        abrir_url(url, como_app=True)
+        self.abrir_url(url, como_app=True)
         return Resposta(f"Perguntando ao {nome}." if pergunta else f"Abrindo o {nome}.")
 
     # ---------- pesquisar e tocar ----------
@@ -1170,9 +1275,9 @@ class Habilidades:
         if not q:
             return Resposta("O que eu pesquiso?")
         if no_youtube:
-            abrir_url("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(q))
+            self.abrir_url("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(q))
             return Resposta(f"Procurando {q} no YouTube.")
-        abrir_url("https://www.google.com/search?q=" + urllib.parse.quote_plus(q))
+        self.abrir_url("https://www.google.com/search?q=" + urllib.parse.quote_plus(q))
         return Resposta(f"Pesquisando {q}.")
 
     def h_tocar(self, cmd, t):
@@ -1183,15 +1288,18 @@ class Habilidades:
         q = resto_original(cmd, len(m.group(0).split()))
         no_spotify = bool(re.search(r"\bno spotify\b", t))
         q = re.sub(r"\s+no\s+(youtube|you tube|spotify)\s*$", "", q, flags=re.I).strip()
+        q = re.sub(r"^(aquela |alguma |uma |um |a |o )?(m[uú]sica|som|can[cç][aã]o|v[ií]deo|coisa)( do| da| de| dos| das)?\s+",
+                   "", q, flags=re.I)
+        q = re.sub(r"\s+(pra tocar|para tocar|pra mim|para mim|a[ií]|por favor)$", "", q, flags=re.I).strip()
         if not q or limpar(q) in ("volume", "som"):
             return None
         if no_spotify:
             if any("spotify" in i["id"].lower() for i in self.apps.itens) and self.tem("xdg-open"):
-                lancar(["xdg-open", "spotify:search:" + urllib.parse.quote(q)])
+                self.lancar(["xdg-open", "spotify:search:" + urllib.parse.quote(q)])
             else:
-                abrir_url("https://open.spotify.com/search/" + urllib.parse.quote(q))
+                self.abrir_url("https://open.spotify.com/search/" + urllib.parse.quote(q))
             return Resposta(f"Procurando {q} no Spotify.")
-        abrir_url("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(q))
+        self.abrir_url("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(q))
         return Resposta(f"Procurando {q} no YouTube.")
 
     # ---------- arquivos ----------
@@ -1208,16 +1316,156 @@ class Habilidades:
         achados = procurar_arquivos(termo, TIPOS_ARQUIVO.get(tipo) if tipo != "arquivo" else None)
         if not achados:
             return Resposta(f"Não achei nenhum arquivo com {termo} no nome.")
-        lancar(["xdg-open", achados[0]])
+        self.lancar(["xdg-open", achados[0]])
         nome = os.path.basename(achados[0])
         lista = "ARQUIVOS ENCONTRADOS\n" + "\n".join("• " + a.replace(os.path.expanduser("~"), "~") for a in achados[:8])
         if len(achados) == 1:
             return Resposta(f"Abrindo {nome}.", mostrar=lista)
         return Resposta(f"Achei {len(achados)} arquivos. Abrindo o mais recente, {nome}.", mostrar=lista)
 
+    # ---------- atalhos (links salvos) ----------
+    def h_atalho(self, cmd, t):
+        m = re.match(r"^(salva|salve|salvar|grava|grave|guarda|guarde|memoriza|cria um atalho (para|pro|pra))\s+"
+                     r"(o |esse |este |a |essa |esta )?(link|endereco|site|pagina|url|atalho)"
+                     r"( copiado| que eu copiei| da area de transferencia| desta pagina| dessa pagina)?\s+"
+                     r"(como|com o nome( de)?|chamado|de nome|pra|para)\s+", t)
+        if m:
+            nome = resto_original(cmd, len(m.group(0).split())).strip(" .")
+            nome = re.sub(r"^(a |o )?(conversa|projeto|pagina|site)( do| da| de)?\s+", "", nome, flags=re.I) or nome
+            if not nome:
+                return Resposta("Com qual nome eu salvo?")
+            copiado = (self.ler_copiado() or "").strip()
+            url = copiado.split()[0] if copiado else ""
+            if not re.match(r"https?://\S+\.\S+", url):
+                return Resposta("Não achei um link copiado. Copie o endereço da página e peça de novo.")
+            if not self.simular:
+                with open(ARQ_SITES, "a", encoding="utf-8") as f:
+                    f.write(f"{nome} = {url}\n")
+                self.sites = carregar_sites()
+            return Resposta(f"Pronto. Agora é só dizer: abre {nome}.")
+        if re.search(r"\b(quais|que) (atalhos|links|sites)\b|\bmeus atalhos\b|\batalhos salvos\b", t):
+            if not os.path.exists(ARQ_SITES):
+                return Resposta("Você ainda não salvou atalhos.")
+            with open(ARQ_SITES, encoding="utf-8") as f:
+                meus = [l.split("=", 1)[0].strip() for l in f if "=" in l and not l.lstrip().startswith("#")]
+            if not meus:
+                return Resposta("Você ainda não salvou atalhos. Copie um link e diga: salva o link copiado como um nome.")
+            return Resposta("Seus atalhos: " + ", ".join(meus[-8:]) + ".", mostrar="ATALHOS\n" + "\n".join("• " + n for n in meus))
+        return None
+
+    # ---------- memória sobre o usuário ----------
+    def h_memoria(self, cmd, t):
+        if re.search(r"\bo que (voce )?(sabe|lembra|guardou|conhece) (sobre|de|a respeito de) mim\b|\bsua memoria\b|"
+                     r"\bo que voce sabe de mim\b", t):
+            fatos = carregar_memoria()
+            if not fatos:
+                return Resposta("Ainda não sei nada sobre você. Diga, por exemplo: lembra que meu aniversário é em março.")
+            return Resposta("Eu sei que " + "; ".join(fatos[-5:]) + ".",
+                            mostrar="O QUE O ULTRON SABE SOBRE VOCÊ\n" + "\n".join("• " + f for f in fatos))
+        m = re.match(r"^(lembra|lembre|lembre se|grava|guarda|memoriza|aprende|saiba|fica sabendo|registra)( de)? "
+                     r"(que|disso que|isso que|disso|isso)\s+", t)
+        if m:
+            norm = [limpar(p) for p in palavras_originais(cmd)]
+            if achar_duracao(norm)[0] or achar_horario(norm)[0]:
+                return None  # tem horário: é lembrete
+            fato = resto_original(cmd, len(m.group(0).split())).strip(" .")
+            if not fato:
+                return Resposta("O que eu devo lembrar?")
+            if not self.simular:
+                with open(ARQ_MEMORIA, "a", encoding="utf-8") as f:
+                    f.write(f"- {fato}\n")
+            return Resposta("Pode deixar, vou lembrar disso.")
+        m = re.match(r"^(esquece|esqueca|esquecer|apaga da memoria|apague da memoria|tira da memoria)"
+                     r"( que| isso que| de que| sobre| o que eu disse sobre)?\s+(.+)$", t)
+        if m:
+            alvo = m.group(3)
+            if re.fullmatch(r"(tudo|tudo sobre mim|tudo que eu te falei|tudo o que eu disse|tudo que voce sabe)", alvo):
+                def apagar():
+                    open(ARQ_MEMORIA, "w").close()
+                    return "Pronto, esqueci tudo."
+                return self.confirmar("Quer mesmo que eu esqueça tudo o que sei sobre você? Diga sim para confirmar.", apagar)
+            palavras = [p for p in alvo.split() if len(p) > 3] or alvo.split()
+            fatos = carregar_memoria(limite=10000)
+            restantes = [f for f in fatos if not all(p in limpar(f) for p in palavras)]
+            if len(restantes) == len(fatos):
+                return Resposta("Não achei isso na minha memória.")
+            if not self.simular:
+                with open(ARQ_MEMORIA, "w", encoding="utf-8") as f:
+                    f.writelines(f"- {x}\n" for x in restantes)
+            return Resposta("Pronto, esqueci.")
+        return None
+
+    # ---------- ações vindas do modelo de IA ----------
+    def executar_acoes(self, acoes, direto=False):
+        """Executa a lista de ações que a IA entendeu, reaproveitando as habilidades."""
+        frases = []
+        ias = {limpar(a.get("detalhe") or "chatgpt") for a in acoes if a.get("acao") == "perguntar_ia"}
+        for a in acoes[:3]:
+            acao = (a.get("acao") or "").strip().lower()
+            alvo = str(a.get("alvo") or "").strip()
+            det = str(a.get("detalhe") or "").strip()
+            val = str(a.get("valor") or "").strip()
+            ld, lv = limpar(det), limpar(val)
+            frase = None
+            if acao == "abrir" and alvo:
+                if any(compacto(alvo) in compacto(i) or compacto(i) in compacto(alvo) for i in ias):
+                    continue
+                frase = f"abre {alvo}" + (f" na {det}" if det and limpar(det) not in limpar(alvo) else "")
+            elif acao == "fechar" and alvo:
+                frase = f"fecha {alvo}"
+            elif acao == "pesquisar" and alvo:
+                frase = f"pesquisa {alvo}" + (" no youtube" if "youtube" in ld else "")
+            elif acao == "tocar" and alvo:
+                frase = f"toca {alvo}" + (" no spotify" if "spotify" in ld else " no youtube")
+            elif acao == "perguntar_ia" and alvo:
+                frase = f"pergunta pro {ld if ld in ('claude', 'gemini') else 'gpt'} {alvo}"
+            elif acao == "volume":
+                n = re.search(r"\d+", lv)
+                if re.search(r"mudo|silencio|silenciar|mutar", lv):
+                    frase = "silencia o som"
+                elif re.search(r"\bsom\b|desmutar|voltar", lv):
+                    frase = "volta o som"
+                elif val.startswith("+") or "mais" in lv or "aument" in lv:
+                    frase = f"aumenta o volume em {n.group() if n else 10}"
+                elif val.startswith("-") or "menos" in lv or "baix" in lv or "diminu" in lv:
+                    frase = f"abaixa o volume em {n.group() if n else 10}"
+                elif n:
+                    frase = f"volume em {n.group()}"
+            elif acao == "brilho":
+                n = re.search(r"\d+", lv)
+                if val.startswith("+") or "mais" in lv or "aument" in lv:
+                    frase = "aumenta o brilho"
+                elif val.startswith("-") or "menos" in lv or "diminu" in lv or "baix" in lv:
+                    frase = "diminui o brilho"
+                elif n:
+                    frase = f"brilho em {n.group()}"
+            elif acao == "musica":
+                frase = {"pausar": "pausa", "pause": "pausa", "parar": "pausa", "continuar": "continua",
+                         "play": "continua", "tocar": "continua", "proxima": "proxima musica",
+                         "anterior": "musica anterior"}.get(lv.split()[0] if lv else "", None)
+            elif acao == "lembrete" and val:
+                quando = val if re.search(r"\d|meia|uma|duas|tres|dez|vinte|trinta|hora|minuto", lv) else ""
+                if quando and alvo:
+                    frase = f"me lembra {quando} de {alvo}" if lv.startswith(("as ", "a ")) else f"me lembra de {alvo} em {quando}"
+                elif quando:
+                    frase = f"timer de {quando}"
+            elif acao == "nota" and alvo:
+                frase = f"anota {alvo}"
+            elif acao == "clima":
+                frase = "vai chover amanha" if "amanha" in ld else "como esta o tempo"
+            if not frase:
+                continue
+            r = self.interpretar(frase, direto=direto)
+            if r is not None:
+                frases.append(r)
+        if not frases:
+            return None
+        return Resposta(" ".join(r.falar for r in frases if r.falar),
+                        mostrar="\n\n".join(r.mostrar for r in frases if r.mostrar) or None)
+
     # ---------- fechar apps ----------
     def h_fechar(self, cmd, t):
-        m = re.match(r"^(fecha|feche|fechar|encerra|encerre|encerrar|mata|mate|matar|finaliza|finalize|finalizar|"
+        m = re.match(r"^(fecha|feche|fechar|fechem|fecham|encerra|encerre|encerrar|mata|mate|matar|finaliza|finalize|finalizar|"
                      r"sai do|sair do|sai da|sair da)\s+(.+)$", t)
         if not m:
             return None
@@ -1239,7 +1487,7 @@ class Habilidades:
             pontos, achado = self.apps.achar(alvo)
             item = achado if pontos >= 80 else None
         if not item:
-            if self.sites.get(compacto(alvo)):
+            if self.achar_site(alvo)[0]:
                 return Resposta("Esse abre no navegador. Para fechar, use Control W na aba.")
             return None if self.direto else Resposta("Não encontrei esse programa para fechar.")
         proc = processo_do_app(item)
@@ -1251,8 +1499,8 @@ class Habilidades:
 
     # ---------- abrir apps, sites e pastas ----------
     def h_abrir(self, cmd, t):
-        m = re.match(r"^(abre|abra|abrir|abri|inicia|inicie|iniciar|executa|execute|executar|roda|rode|entra|"
-                     r"entre|entrar|acessa|acesse|acessar|vai|va|mostra|mostre|liga|ligue)\s+(.+)$", t)
+        m = re.match(r"^(abre|abra|abrir|abri|abram|abrem|abro|inicia|inicie|iniciar|executa|execute|executar|roda|rode|"
+                     r"entra|entre|entrar|acessa|acesse|acessar|vai|va|mostra|mostre|liga|ligue)\s+(.+)$", t)
         if not m:
             return None
         return self.abrir_alvo(m.group(2), bruto=resto_original(cmd, 1))
@@ -1269,8 +1517,13 @@ class Habilidades:
         if not a:
             return None if self.direto else Resposta("Abrir o quê?")
         if re.fullmatch(r"(nova |outra )?(aba|janela|guia)( nova)?( do| no| de)?( navegador| internet| firefox| chrome)?", a):
-            abrir_url("https://www.google.com")
+            self.abrir_url("https://www.google.com")
             return Resposta("Abrindo uma janela do navegador.")
+        partes = [p for p in re.split(r"\s+(?:no|na|nos|nas|em|pelo|pela|dentro do|dentro da)\s+", a) if p]
+        if len(partes) > 1 and not a.startswith("pasta "):
+            r = self._abrir_com_detalhe(partes)
+            if r is not None:
+                return r
         pasta = re.sub(r"^pasta\s+(de |do |da |dos |das )?", "", a)
         if pasta in PASTAS_XDG:
             return self._abrir_pasta(PASTAS_XDG[pasta])
@@ -1278,33 +1531,82 @@ class Habilidades:
             return Resposta("Não conheço essa pasta.")
 
         generico = self.apps.generico(a)
-        if generico and abrir_app_item(generico):
+        if generico and self.abrir_app_item(generico):
             return Resposta(f"Abrindo {generico['nome']}.")
         pontos, item = self.apps.achar(a)
-        site = self.sites.get(compacto(a))
-        if item and pontos >= 90 and abrir_app_item(item):
+        site, _ = self.achar_site(a)
+        if item and pontos >= 90 and self.abrir_app_item(item):
             return Resposta(f"Abrindo {item['nome']}.")
         if site:
-            abrir_url(site[0], como_app=site[1])
-            return Resposta(f"Abrindo {self._nome_site(a)}.")
+            self.abrir_url(site[0], como_app=site[1])
+            chave = self.achar_site(a)[1]
+            return Resposta(f"Abrindo {NOMES_ATALHOS.get(chave) or self._nome_site(a)}.")
         if item and pontos >= 60:
             # app novo pode ter sido instalado depois: o índice é recarregado só se não achar
-            if abrir_app_item(item):
+            if self.abrir_app_item(item):
                 return Resposta(f"Abrindo {item['nome']}.")
         endereco = re.search(r"\b([a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/\S*)?)", (bruto or alvo).lower())
         if endereco and re.search(r"\.[a-z]{2,}", endereco.group(1)):
-            abrir_url("https://" + endereco.group(1))
+            self.abrir_url("https://" + endereco.group(1))
             return Resposta(f"Abrindo {endereco.group(1)}.")
         self.apps.carregar()
         pontos, item = self.apps.achar(a)
-        if item and pontos >= 60 and abrir_app_item(item):
+        if item and pontos >= 60 and self.abrir_app_item(item):
             return Resposta(f"Abrindo {item['nome']}.")
         if self.direto:
             return None
         busca = a
         return self.confirmar("Não encontrei esse programa nem site. Quer que eu pesquise na internet?",
-                              lambda: (abrir_url("https://www.google.com/search?q=" + urllib.parse.quote_plus(busca)),
+                              lambda: (self.abrir_url("https://www.google.com/search?q=" + urllib.parse.quote_plus(busca)),
                                        "Pesquisando.")[1])
+
+    NAVEGADORES_NOMES = {"navegador", "internet", "chrome", "google chrome", "firefox", "browser", "web"}
+
+    def achar_site(self, alvo):
+        """Site padrão ou atalho salvo pelo nome, tolerando 'conversa do', 'site do' etc."""
+        c = compacto(alvo)
+        if c in self.sites:
+            return self.sites[c], c
+        sem = re.sub(r"\b(conversa|conversas|chat|projeto|pagina|site|link|aba|atalho|do|da|de|dos|das|no|na|o|a|"
+                     r"meu|minha)\b", " ", limpar(alvo))
+        c2 = compacto(sem)
+        if c2 and c2 in self.sites:
+            return self.sites[c2], c2
+        base = c2 or c
+        if len(base) >= 4:
+            melhor = max(self.sites, key=lambda k: difflib.SequenceMatcher(None, base, k).ratio())
+            if len(melhor) >= 4 and difflib.SequenceMatcher(None, base, melhor).ratio() >= 0.88:
+                return self.sites[melhor], melhor
+        return None, None
+
+    def _abrir_com_detalhe(self, partes):
+        """'navegador no site chatgpt na conversa tcc': abre o atalho da parte mais específica que conhecer."""
+        limpas = [re.sub(r"^(site|pagina|app|aplicativo|programa|o|a)\s+(do |da |de |o |a )?", "", p).strip() for p in partes]
+        ultimo = limpas[-1]
+        site, chave = self.achar_site(ultimo)
+        if site and ultimo not in self.NAVEGADORES_NOMES:
+            self.abrir_url(site[0], como_app=site[1])
+            return Resposta(f"Abrindo {NOMES_ATALHOS.get(chave) or self._nome_falado(ultimo)}.")
+        pedaco = re.search(r"\b(conversa|projeto|chat|pagina)\b", ultimo)
+        nome_detalhe = re.sub(r"^(a |o )?(conversa|projeto|chat|pagina)( do| da| de| sobre)?\s*", "", ultimo).strip()
+        for p in limpas[:-1] if pedaco else limpas:
+            if p in self.NAVEGADORES_NOMES:
+                continue
+            site, _ = self.achar_site(p)
+            if site:
+                self.abrir_url(site[0], como_app=site[1])
+                fala = f"Abrindo {self._nome_site(p)}."
+                if pedaco and nome_detalhe:
+                    n = self._nome_falado(nome_detalhe)
+                    fala += (f" Para eu abrir direto a {pedaco.group(1)} {n}, abra ela, copie o endereço "
+                             f"e diga: salva o link copiado como {n}.")
+                return Resposta(fala)
+        return None
+
+    @staticmethod
+    def _nome_falado(nome):
+        nome = nome.strip()
+        return nome.upper() if len(nome) <= 4 else nome
 
     @staticmethod
     def _nome_site(a):
@@ -1325,5 +1627,5 @@ class Habilidades:
             caminho = out if cod == 0 and out else os.path.join(os.path.expanduser("~"), PASTAS_PADRAO.get(chave, ""))
         if not os.path.isdir(caminho):
             return Resposta("Não encontrei essa pasta.")
-        lancar(["xdg-open", caminho])
+        self.lancar(["xdg-open", caminho])
         return Resposta(f"Abrindo a pasta {os.path.basename(caminho) or 'pessoal'}.")
