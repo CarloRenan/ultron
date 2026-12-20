@@ -56,13 +56,13 @@ import numpy as np  # noqa: E402
 import requests  # noqa: E402
 import sounddevice as sd  # noqa: E402
 
-from habilidades import Habilidades  # noqa: E402
+from habilidades import Habilidades, limpar, parece_comando  # noqa: E402
 from hud import HUD  # noqa: E402
 
-VERSAO = "6"
+VERSAO = "7"
 
 # ---------- Configurações (mude em config.env) ----------
-WHISPER_MODELO = os.environ.get("ULTRON_WHISPER", "base")          # tiny, base, small
+WHISPER_MODELO = os.environ.get("ULTRON_WHISPER", "small")         # tiny, base, small, medium
 OLLAMA_MODELO = os.environ.get("ULTRON_MODELO", "llama3.2:3b")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 ANTHROPIC_MODELO = os.environ.get("ULTRON_MODELO_ANTHROPIC", "claude-haiku-5-5")
@@ -70,6 +70,9 @@ VOZ = os.environ.get("ULTRON_VOZ", os.path.join(BASE, "vozes", "pt_BR-faber-medi
 MIC = os.environ.get("ULTRON_MIC", "")                    # número do microfone (normalmente vazio)
 LIMIAR_FIXO = float(os.environ.get("ULTRON_LIMIAR", "0"))  # 0 = calibrar sozinho
 USUARIO = os.environ.get("ULTRON_USUARIO", "").strip()
+JANELA_CONVERSA = float(os.environ.get("ULTRON_JANELA_CONVERSA", "8"))   # segundos para continuar sem "Ultron"
+COMANDO_DIRETO = os.environ.get("ULTRON_COMANDO_DIRETO", "1") != "0"     # "abre o Spotify" sem "Ultron"
+GROQ_WHISPER = os.environ.get("ULTRON_GROQ_WHISPER", "whisper-large-v3-turbo")
 
 TAXA = 16000
 BLOCO = 480  # 30 ms
@@ -185,7 +188,7 @@ class Ouvido:
         if self.ruido > 1500:
             print("[mic] AVISO: ruído muito alto. Baixe o ganho do microfone nas Configurações de Som.")
 
-    def ouvir_frase(self, timeout=None, silencio_fim=0.6, max_seg=15):
+    def ouvir_frase(self, timeout=None, silencio_fim=0.9, max_seg=15):
         """Espera alguém falar e devolve o áudio da frase (float32) ou None no timeout."""
         pre = deque(maxlen=10)
         falando, audio, silencio = False, [], 0.0
@@ -375,13 +378,101 @@ class Voz:
 
 
 # ---------- Entender a fala ----------
+# Frases de exemplo que ensinam ao reconhecimento os nomes e comandos mais usados
+PROMPT_VOZ = ("Ultron, abre o ChatGPT. Ultron, abre o Spotify, o WhatsApp, o YouTube e o navegador. "
+              "Fecha o Spotify. Pausa a música. Aumenta o volume. Me lembra em 10 minutos. Que horas são?")
+
+# Erros comuns do reconhecimento -> palavra certa
+CORRECOES = [
+    (r"\bchat[\s-]*(g[\s.-]*p[\s.-]*t[eê]?|gpt|gepet[eo]|jipiti|jepeti|de\s*pete|ce\s*pt)\b|\bchatice\s*pt\b|"
+     r"\b(seis|6)\s+de\s+pete\b|\bchatgp\b|\bxet\s*gpt\b", "ChatGPT"),
+    (r"\b(espotif\w*|spotif\w*|spotfy|espotfai|esporto|isporto|spot\s+fai)\b", "Spotify"),
+    (r"\bna\s+vegador\b|\bnave\s+gador\b|\bnavegado\b", "navegador"),
+    (r"\b(u[aá]ts?\s*ap\w*|whats?\s*ap\w*|w[aá]ts?\s*ap\w*|zap\s*zap)\b", "WhatsApp"),
+    (r"\b(iu\s*tubi?|you\s+tube|iutube|yutubi)\b", "YouTube"),
+    (r"\b(ul\s+trom|ultrão|útron|utron|ultrom|ultran|ultrum)\b", "Ultron"),
+    (r"\b(vis\s*code|vs\s+code|visco\s+de)\b", "VS Code"),
+    (r"\b(g[eê]\s*mail|ji\s*mail|jimail)\b", "Gmail"),
+]
+
+
+def corrigir_transcricao(texto):
+    for padrao, certo in CORRECOES:
+        texto = re.sub(padrao, certo, texto, flags=re.IGNORECASE)
+    return texto
+
+
+def eh_alucinacao(texto):
+    """O reconhecimento às vezes 'repete' as frases de exemplo quando o áudio é ruído."""
+    t = limpar(texto)
+    return len(t.split()) >= 5 and t in limpar(PROMPT_VOZ)
+
+
+_internet = {"ate": 0.0, "ok": False}
+
+
+def internet_rapida():
+    if time.time() > _internet["ate"]:
+        _internet["ok"], _internet["ate"] = tem_internet(), time.time() + 30
+    return _internet["ok"]
+
+
+def transcrever_groq(audio):
+    import io
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(TAXA)
+        w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+    for modelo in (GROQ_WHISPER, "whisper-large-v3"):
+        r = requests.post("https://api.groq.com/openai/v1/audio/transcriptions",
+                          headers={"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"},
+                          files={"file": ("fala.wav", buf.getvalue(), "audio/wav")},
+                          data={"model": modelo, "language": "pt", "prompt": PROMPT_VOZ,
+                                "temperature": "0", "response_format": "json"}, timeout=8)
+        if r.status_code in (400, 404) and modelo != "whisper-large-v3":
+            continue
+        r.raise_for_status()
+        return r.json().get("text", "")
+    return None
+
+
 def transcrever(modelo, audio):
-    segs, _ = modelo.transcribe(audio, language="pt", beam_size=1,
-                                initial_prompt="Ultron, que horas são?",
-                                condition_on_previous_text=False,
-                                without_timestamps=True)
-    partes = [s.text for s in segs if s.no_speech_prob < 0.6]
-    return " ".join(partes).strip()
+    texto = None
+    if os.environ.get("GROQ_API_KEY") and internet_rapida():
+        try:
+            texto = transcrever_groq(audio)
+        except Exception as e:
+            print(f"[groq] reconhecimento falhou, usando o local: {e}")
+    if texto is None:
+        segs, _ = modelo.transcribe(audio, language="pt", beam_size=1, initial_prompt=PROMPT_VOZ,
+                                    condition_on_previous_text=False, without_timestamps=True)
+        texto = " ".join(s.text for s in segs if s.no_speech_prob < 0.6)
+    texto = corrigir_transcricao(texto.strip())
+    return "" if eh_alucinacao(texto) else texto
+
+
+def decidir(texto, conversa_ativa):
+    """Devolve (comando, modo): 'ultron' (disse o nome), 'conversa' (logo depois de uma resposta),
+    'direto' (comando claro sem o nome) ou (None, None) para ignorar."""
+    cmd = achar_ativacao(texto)
+    if cmd is not None:
+        return cmd, "ultron"
+    if conversa_ativa:
+        return texto, "conversa"
+    if COMANDO_DIRETO and parece_comando(texto):
+        return texto, "direto"
+    return None, None
+
+
+def texto_antes_da_ativacao(texto):
+    """'Que horas são, Ultron?' -> 'Que horas são'."""
+    for m in re.finditer(r"[\wÀ-ÿ]+", texto):
+        p = normalizar(m.group())
+        if p.startswith("ultron") or difflib.SequenceMatcher(None, p, "ultron").ratio() >= 0.8:
+            return texto[:m.start()].strip(" ,.!?;:")
+    return ""
 
 
 def achar_ativacao(texto):
@@ -750,11 +841,13 @@ def diagnostico():
 
 
 # ---------- Processar um comando ----------
-def processar(cmd, voz, ouvido, historico, hab):
-    """Executa um comando. Devolve False quando é para desligar."""
-    hud.msg("voce", cmd)
+def processar(cmd, voz, ouvido, historico, hab, direto=False):
+    """Executa um comando. Devolve False para desligar, True se fez algo, None se ignorou (modo direto)."""
     voz.velocidade = hab.velocidade
-    r = hab.interpretar(cmd)
+    r = hab.interpretar(cmd, direto=direto)
+    if r is None and direto:
+        return None
+    hud.msg("voce", cmd)
     voz.velocidade = hab.velocidade
     if r is not None:
         if r.mostrar:
@@ -863,10 +956,14 @@ def main():
         hud.info(mic=f"ATIVO · LIMIAR {ouvido.limiar:.0f}")
 
     voz.falar("Ultron online.", ouvido)
-    print("Pronto. Diga: 'Ultron, ...' ou digite na interface   (Ctrl+C para sair)\n")
+    print("Pronto. Diga: 'Ultron, ...' ou digite na interface   (Ctrl+C para sair)")
+    if COMANDO_DIRETO:
+        print("Comandos como 'abre o Spotify' e 'pausa a música' funcionam também sem dizer 'Ultron'.")
+    print()
 
     alerta = preparar_alerta()
     historico = []
+    conversa_ate = 0.0
     try:
         while True:
             # lembretes que venceram
@@ -882,7 +979,7 @@ def main():
             # comandos digitados na interface
             try:
                 cmd = hud.comandos.get_nowait()
-                if not processar(cmd, voz, ouvido, historico, hab):
+                if processar(cmd, voz, ouvido, historico, hab) is False:
                     break
                 continue
             except queue.Empty:
@@ -900,8 +997,10 @@ def main():
                 print(f"Ouvi: {texto}")
                 if texto:
                     resto = achar_ativacao(texto)
-                    if not processar(resto if resto else texto, voz, ouvido, historico, hab):
+                    res = processar(resto if resto else texto, voz, ouvido, historico, hab)
+                    if res is False:
                         break
+                    conversa_ate = time.time() + JANELA_CONVERSA
                 continue
 
             audio = ouvido.ouvir_frase(timeout=1.0)
@@ -914,11 +1013,15 @@ def main():
                 continue
             print(f"Ouvi: {texto}")
             hud.msg("ouvido", texto)
-            cmd = achar_ativacao(texto)
-            if cmd is None:
+            cmd, modo = decidir(texto, time.time() < conversa_ate)
+            if modo is None:
                 hud.estado("aguardando")
                 continue
-            if not cmd:
+            if modo == "ultron" and not cmd:
+                antes = texto_antes_da_ativacao(texto)
+                if antes and (parece_comando(antes) or len(antes.split()) >= 3):
+                    cmd = antes
+            if modo == "ultron" and not cmd:
                 voz.falar("Sim?", ouvido)
                 audio = ouvido.ouvir_frase(timeout=6)
                 if audio is None:
@@ -930,8 +1033,15 @@ def main():
                 if not cmd:
                     hud.estado("aguardando")
                     continue
-            if not processar(cmd, voz, ouvido, historico, hab):
+            if modo != "ultron":
+                print(f"[{modo}] {cmd}")
+            res = processar(cmd, voz, ouvido, historico, hab, direto=(modo == "direto"))
+            if res is False:
                 break
+            if res is None:
+                hud.estado("aguardando")
+                continue
+            conversa_ate = time.time() + JANELA_CONVERSA
     finally:
         if not hab.reiniciar:
             descarregar_ollama()

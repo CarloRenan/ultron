@@ -32,10 +32,15 @@ if [ "${ULTRON_SO_ARQUIVOS:-}" = 1 ]; then echo "arquivos prontos em $DEST"; exi
 
 # Configuração: criada só na primeira vez; suas edições em config.env são mantidas
 [ -f config.env ] || cp config.exemplo.env config.env
+# versões antigas usavam o reconhecimento "base", que erra muito em português
+if grep -qx "ULTRON_WHISPER=base" config.env; then
+  sed -i "s/^ULTRON_WHISPER=base$/ULTRON_WHISPER=small/" config.env
+  echo "    reconhecimento de fala trocado de base para small (entende melhor)"
+fi
 [ -f sites.txt ] || cp sites.exemplo.txt sites.txt
 ler_config() { grep -E "^$1=" config.env | tail -1 | cut -d= -f2- | tr -d '"' ; }
 MODELO="$(ler_config ULTRON_MODELO)"; MODELO="${MODELO:-llama3.2:3b}"
-WHISPER="$(ler_config ULTRON_WHISPER)"; WHISPER="${WHISPER:-base}"
+WHISPER="$(ler_config ULTRON_WHISPER)"; WHISPER="${WHISPER:-small}"
 
 echo "==> Pacotes do sistema"
 FALTA=""

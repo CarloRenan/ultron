@@ -60,6 +60,13 @@ Edite `~/ultron/config.env`:
 
 Mostra um relatório com versão, memória, Ollama, nuvem, microfone e interface.
 
+## Falar com ele
+
+- Diga **"Ultron"** antes da pergunta: "Ultron, que horas são?"
+- Comandos claros funcionam **sem o nome**: "abre o Spotify", "pausa a música", "aumenta o volume".
+- Depois que ele responde, você tem **8 segundos** para continuar sem repetir "Ultron".
+- Ele entende bem melhor com uma chave grátis do Groq (`GROQ_API_KEY` no `config.env`).
+
 ## Peças
 
 - Reconhecimento de fala: [faster-whisper](https://github.com/SYSTRAN/faster-whisper)

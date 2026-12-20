@@ -258,6 +258,35 @@ class Resposta:
         return f"Resposta(falar={self.falar!r}, llm={bool(self.pergunta_llm)}, sair={self.sair})"
 
 
+HESITACOES = {"e", "eh", "ah", "ahn", "ha", "hum", "hmm", "entao", "tipo", "oi", "ola", "ei", "ue", "opa"}
+
+# Começos de frase que são claramente comandos (aceitos mesmo sem dizer "Ultron")
+COMECO_COMANDO = re.compile(
+    r"^(abre|abra|abrir|abri|fecha|feche|fechar|toca|toque|tocar|pausa|pause|pausar|para|pare|parar|continua|"
+    r"continue|proxima|pula|pular|aumenta|aumente|abaixa|abaixe|diminui|diminua|sobe|suba|baixa|baixe|volume|"
+    r"brilho|silencia|muta|desmuta|volta o som|tira o som|me lembra|me lembre|me avisa|me avise|timer|"
+    r"temporizador|pesquisa|pesquise|procura|procure|pergunta|pergunte|que horas|vai pro|vai para|entra no|"
+    r"entra na|liga o som|musica anterior|o que (esta|ta|estou|to) (tocando|escutando|ouvindo))\b")
+
+
+def tirar_hesitacoes(cmd):
+    """Tira 'é...', 'hum', 'então' do começo. Devolve (comando original sem elas, texto limpo)."""
+    t = limpar(cmd)
+    toks = t.split()
+    k = 0
+    while k < len(toks) - 1 and toks[k] in HESITACOES:
+        k += 1
+    if k:
+        cmd = resto_original(cmd, k)
+        t = limpar(cmd)
+    return cmd, t
+
+
+def parece_comando(cmd):
+    _, t = tirar_hesitacoes(cmd)
+    return bool(t) and len(t.split()) <= 9 and bool(COMECO_COMANDO.match(t))
+
+
 SIM = {"sim", "pode", "confirmo", "confirma", "claro", "isso", "manda", "vai", "positivo", "ok",
        "beleza", "faz", "quero", "exatamente", "certo"}
 NAO = {"nao", "cancela", "cancelar", "deixa", "esquece", "negativo", "nada"}
@@ -277,11 +306,11 @@ AJUDA_FALADA = ("Eu abro apps e sites, como o ChatGPT e o YouTube, pesquiso na i
                 "brilho e música, crio lembretes e anotações, digo o clima e o estado do notebook. "
                 "A lista completa está na tela.")
 AJUDA_LISTA = """O QUE O ULTRON SABE FAZER
-• "abre o ChatGPT", "abre o Spotify", "abre a pasta Downloads"
+• "abre o ChatGPT", "abre o Spotify", "fecha o Spotify", "abre a pasta Downloads"
 • "pergunta pro GPT como fazer um bolo"
 • "pesquisa preço de notebook", "toca lo-fi no YouTube"
 • "aumenta o volume", "volume em 30", "diminui o brilho"
-• "pausa a música", "próxima música", "o que está tocando?"
+• "para", "pausa a música", "próxima música", "o que está tocando?"
 • "me lembra de tirar o bolo em 10 minutos", "timer de 5 minutos", "me lembra às 15h de ligar pro João"
 • "quanto tempo falta?", "cancela os lembretes"
 • "anota comprar pão", "lê minhas notas"
@@ -291,7 +320,9 @@ AJUDA_LISTA = """O QUE O ULTRON SABE FAZER
 • "procura o arquivo relatório"
 • "bloqueia a tela", "suspende o computador", "desliga o computador"
 • "que horas são?", "repete", "fala mais devagar"
-• "desligar" fecha o Ultron"""
+• "desligar" fecha o Ultron
+Comandos como "abre o Spotify" ou "pausa a música" funcionam mesmo sem dizer "Ultron".
+Depois que ele responde, você tem alguns segundos para continuar sem repetir o nome."""
 
 
 # ====================== sites ======================
@@ -485,6 +516,32 @@ def abrir_app_item(item):
     return bool(partes) and lancar(partes)
 
 
+WRAPPERS = {"google-chrome": "chrome", "google-chrome-stable": "chrome", "chromium-browser": "chromium",
+            "brave-browser": "brave", "microsoft-edge": "msedge", "microsoft-edge-stable": "msedge"}
+
+
+def processo_do_app(item):
+    """Nome do processo para fechar o app: ('proc', nome), ('flatpak', id) ou None se não for seguro."""
+    try:
+        partes = shlex.split(item["exec"])
+    except ValueError:
+        partes = item["exec"].split()
+    partes = [p for p in partes if not re.fullmatch(r"%[a-zA-Z]", p)]
+    while partes and (partes[0] == "env" or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", partes[0])):
+        partes.pop(0)
+    if not partes:
+        return None
+    if any(p.startswith(("--app-id=", "--app=")) for p in partes):
+        return None  # app web do Chrome: fechar mataria o navegador todo
+    exe = os.path.basename(partes[0])
+    if exe == "flatpak":
+        ident = next((p for p in reversed(partes) if not p.startswith("-") and p != "run" and "." in p), None)
+        return ("flatpak", ident) if ident else None
+    if exe in ("sh", "bash", "python", "python3", "java"):
+        return None
+    return ("proc", WRAPPERS.get(exe, exe))
+
+
 NAVEGADORES_APP = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
                    "brave-browser", "microsoft-edge")
 
@@ -604,12 +661,14 @@ class Habilidades:
         self.pendente = None                 # (função, validade) aguardando "sim"
         self.ultima = ""                     # última coisa falada, para "repete"
         self.reiniciar = False
+        self.direto = False
         self.velocidade = float(os.environ.get("ULTRON_VELOCIDADE_FALA", "1.0"))
         self._local = None
         self.ordem = [self.h_sair, self.h_ajuda, self.h_repetir, self.h_hora_data, self.h_energia,
                       self.h_volume, self.h_brilho, self.h_midia, self.h_lembretes, self.h_notas,
                       self.h_clima, self.h_sistema, self.h_copiado, self.h_perguntar_ia,
-                      self.h_arquivo, self.h_pesquisar, self.h_tocar, self.h_abrir, self.h_velocidade]
+                      self.h_arquivo, self.h_pesquisar, self.h_tocar, self.h_fechar, self.h_abrir,
+                      self.h_velocidade]
 
     # ---------- utilidades ----------
     def rodar(self, cmd, timeout=5):
@@ -630,10 +689,21 @@ class Habilidades:
         return bool(self.pendente and self.pendente[1] > time.time())
 
     # ---------- entrada principal ----------
-    def interpretar(self, cmd):
-        """Devolve uma Resposta se alguma habilidade entendeu o comando; senão None (vai para o modelo)."""
-        t = limpar(cmd)
+    def interpretar(self, cmd, direto=False):
+        """Devolve uma Resposta se alguma habilidade entendeu o comando; senão None (vai para o modelo).
+        direto=True: frase dita sem "Ultron"; só aceita comandos claros e que deram certo."""
+        cmd, t = tirar_hesitacoes(cmd)
         if not t:
+            return None
+        self.direto = direto
+        if direto:
+            if not parece_comando(cmd):
+                return None
+            for h in (self.h_hora_data, self.h_volume, self.h_brilho, self.h_midia, self.h_lembretes,
+                      self.h_perguntar_ia, self.h_pesquisar, self.h_tocar, self.h_fechar, self.h_abrir):
+                r = h(cmd, t)
+                if r is not None:
+                    return r
             return None
         if self.pendente:
             acao, validade = self.pendente
@@ -800,15 +870,17 @@ class Habilidades:
     # ---------- música e vídeo ----------
     def h_midia(self, cmd, t):
         acao = None
-        if re.search(r"\b(o que (esta|ta) tocando|que musica (e essa|e esta|ta tocando|esta tocando)|qual (e )?essa musica)\b", t):
+        if re.search(r"\b(o que (esta|ta) tocando|que musica (e essa|e esta|ta tocando|esta tocando)|qual (e )?essa musica|"
+                     r"o que (eu )?(estou|to|esto) (escutando|ouvindo)|que (som|musica) (e|eh) esse)\b", t):
             if not self.tem("playerctl"):
                 return Resposta("Preciso do playerctl para isso. Rode o atualizar.")
             cod, out = self.rodar(["playerctl", "metadata", "--format", "{{artist}} - {{title}}"])
             if cod != 0 or not out.strip(" -"):
                 return Resposta("Não tem nada tocando agora.")
             return Resposta(f"Está tocando {out.strip(' -')}.")
-        if re.fullmatch(r"(pausa|pausar|pause|para a musica|pare a musica|para o video|pausa a musica|pausa o video|"
-                        r"pausa ai|para de tocar|pausar a musica|pausa a midia)", t):
+        if re.fullmatch(r"(pausa|pausar|pause|para|pare|parar|para ai|pare ai|para a musica|pare a musica|para o video|"
+                        r"pausa a musica|pausa o video|pausa ai|para de tocar|pare de tocar|pausar a musica|pausa a midia|"
+                        r"para tudo|silencio)", t):
             acao = ("pause", "")
         elif re.fullmatch(r"(continua|continuar|continue|despausa|play|da play|volta a tocar|toca de novo|"
                           r"continua a musica|continua o video|solta a musica|retoma)", t):
@@ -854,7 +926,7 @@ class Habilidades:
             if re.match(r"^(me )?(lembra|lembre|avisa|avise|chama)\b|^(cria|crie|coloca|coloque|bota|define|"
                         r"programa)( um| uma)? (lembrete|timer|alarme|temporizador)|^(timer|alarme|temporizador|"
                         r"lembrete|cronometro|despertador)\b", t):
-                return Resposta("Para quando? Diga, por exemplo: me lembra de beber água em 20 minutos.")
+                return None if self.direto else Resposta("Para quando? Diga, por exemplo: me lembra de beber água em 20 minutos.")
             return None
         texto = self._texto_lembrete(orig, norm, usados)
         if not texto:
@@ -1143,6 +1215,40 @@ class Habilidades:
             return Resposta(f"Abrindo {nome}.", mostrar=lista)
         return Resposta(f"Achei {len(achados)} arquivos. Abrindo o mais recente, {nome}.", mostrar=lista)
 
+    # ---------- fechar apps ----------
+    def h_fechar(self, cmd, t):
+        m = re.match(r"^(fecha|feche|fechar|encerra|encerre|encerrar|mata|mate|matar|finaliza|finalize|finalizar|"
+                     r"sai do|sair do|sai da|sair da)\s+(.+)$", t)
+        if not m:
+            return None
+        alvo = m.group(2)
+        anterior = None
+        while anterior != alvo:
+            anterior = alvo
+            alvo = re.sub(r"^(o|a|os|as|esse|essa|este|esta|meu|minha)\s+", "", alvo)
+            alvo = re.sub(r"^(app|aplicativo|programa|janela)\s+(do |da |de |o |a )?", "", alvo)
+            alvo = re.sub(r"\s+(pra mim|para mim|por favor|agora|ai)$", "", alvo)
+        if re.fullmatch(r"(ultron|voce|o ultron|assistente)", alvo):
+            return None if self.direto else Resposta("Desligando. Até a próxima.", sair=True)
+        if "terminal" in alvo:
+            return Resposta("Se eu fechar o terminal, eu fecho junto. Feche pelo X da janela.")
+        if re.fullmatch(r"(essa |esta |a )?(aba|abas|guia|guias)", alvo):
+            return Resposta("Ainda não consigo fechar abas. Use Control W no navegador.")
+        item = self.apps.generico(alvo)
+        if not item:
+            pontos, achado = self.apps.achar(alvo)
+            item = achado if pontos >= 80 else None
+        if not item:
+            if self.sites.get(compacto(alvo)):
+                return Resposta("Esse abre no navegador. Para fechar, use Control W na aba.")
+            return None if self.direto else Resposta("Não encontrei esse programa para fechar.")
+        proc = processo_do_app(item)
+        if not proc:
+            return Resposta(f"Não consigo fechar o {item['nome']} sem fechar o navegador inteiro.")
+        cmd_fechar = ["flatpak", "kill", proc[1]] if proc[0] == "flatpak" else ["pkill", "-x", proc[1][:15]]
+        cod, _ = self.rodar(cmd_fechar)
+        return Resposta(f"Fechei o {item['nome']}." if cod == 0 else f"O {item['nome']} não parece estar aberto.")
+
     # ---------- abrir apps, sites e pastas ----------
     def h_abrir(self, cmd, t):
         m = re.match(r"^(abre|abra|abrir|abri|inicia|inicie|iniciar|executa|execute|executar|roda|rode|entra|"
@@ -1161,7 +1267,10 @@ class Habilidades:
             a = re.sub(r"\s+(pra mim|para mim|por favor|agora|ai|rapidinho)$", "", a)
             a = re.sub(r"^(app|aplicativo|programa|site|pagina|janela)\s+(do |da |de |o |a )?", "", a)
         if not a:
-            return Resposta("Abrir o quê?")
+            return None if self.direto else Resposta("Abrir o quê?")
+        if re.fullmatch(r"(nova |outra )?(aba|janela|guia)( nova)?( do| no| de)?( navegador| internet| firefox| chrome)?", a):
+            abrir_url("https://www.google.com")
+            return Resposta("Abrindo uma janela do navegador.")
         pasta = re.sub(r"^pasta\s+(de |do |da |dos |das )?", "", a)
         if pasta in PASTAS_XDG:
             return self._abrir_pasta(PASTAS_XDG[pasta])
@@ -1190,6 +1299,8 @@ class Habilidades:
         pontos, item = self.apps.achar(a)
         if item and pontos >= 60 and abrir_app_item(item):
             return Resposta(f"Abrindo {item['nome']}.")
+        if self.direto:
+            return None
         busca = a
         return self.confirmar("Não encontrei esse programa nem site. Quer que eu pesquise na internet?",
                               lambda: (abrir_url("https://www.google.com/search?q=" + urllib.parse.quote_plus(busca)),

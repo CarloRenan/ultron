@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# Atualiza o Ultron.
-# 1) Se houver um ultron-v*.zip na pasta Downloads, usa o mais novo.
-# 2) Senão, tenta baixar do GitHub (CarloRenan/ultron).
+# Atualiza o Ultron a partir do GitHub (CarloRenan/ultron).
+# Sem internet para o GitHub, usa o ultron-v*.zip mais novo da pasta Downloads, se houver.
+SCRIPT="$(curl -fsSL "https://raw.githubusercontent.com/CarloRenan/ultron/main/instalar.sh?$(date +%s)" 2>/dev/null)"
+if [ -n "$SCRIPT" ]; then
+  exec bash <(printf '%s\n' "$SCRIPT")
+fi
 ZIP="$(ls -t "$HOME"/Downloads/ultron-v*.zip 2>/dev/null | head -1)"
 if [ -n "$ZIP" ]; then
-  echo "==> Atualizando a partir de $ZIP"
+  echo "==> Sem acesso ao GitHub; atualizando a partir de $ZIP"
   TMP="$(mktemp -d)"
   unzip -q -o "$ZIP" -d "$TMP" && exec bash "$TMP/ultron/instalar.sh"
 fi
-SCRIPT="$(curl -fsSL "https://raw.githubusercontent.com/CarloRenan/ultron/main/instalar.sh?$(date +%s)" 2>/dev/null)"
-if [ -z "$SCRIPT" ]; then
-  echo "Não achei atualização. Baixe o ultron-vX.zip mais novo para a pasta Downloads e rode de novo."
-  exit 1
-fi
-exec bash <(printf '%s\n' "$SCRIPT")
+echo "Não consegui atualizar: sem acesso ao GitHub e sem ultron-vX.zip na pasta Downloads."
+exit 1
