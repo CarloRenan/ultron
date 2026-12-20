@@ -46,7 +46,7 @@ header{grid-column:1/4;display:flex;align-items:center;justify-content:space-bet
 #conversa{grid-column:2;grid-row:3;display:flex;flex-direction:column;min-height:0}
 #log{flex:1;overflow-y:auto;font-size:14px;text-transform:none;letter-spacing:.02em;line-height:1.45;padding-right:6px}
 #log::-webkit-scrollbar{width:4px}#log::-webkit-scrollbar-thumb{background:var(--dim)}
-.l{margin:4px 0}.l b{font-size:10px;letter-spacing:.2em;margin-right:10px;text-transform:uppercase}
+.l{margin:4px 0;white-space:pre-line}.l b{font-size:10px;letter-spacing:.2em;margin-right:10px;text-transform:uppercase}
 .voce b{color:#ffb39e}.ultron{color:#fff}.ultron b{color:var(--c);text-shadow:0 0 6px var(--c)}.sistema{opacity:.5;font-size:12px}
 #entrada{margin-top:9px;display:flex;gap:8px}
 #entrada input{flex:1;background:rgba(0,0,0,.45);border:1px solid var(--dim);color:#fff;padding:9px 12px;font:inherit;font-size:14px;text-transform:none;letter-spacing:.03em;outline:none}
@@ -60,6 +60,12 @@ header{grid-column:1/4;display:flex;align-items:center;justify-content:space-bet
 .app:hover{color:#fff;text-shadow:0 0 8px var(--c)}
 .app:hover::before{background:var(--c);box-shadow:0 0 10px var(--c)}
 #dir .painel:last-child{flex:1}
+#esq .painel:last-child{flex:1;min-height:0;overflow:hidden}
+.lemb{display:flex;justify-content:space-between;gap:10px;font-size:12px;padding:6px 0;border-bottom:1px dashed rgba(255,70,50,.16);text-transform:none;letter-spacing:.04em}
+.lemb span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lemb b{color:#fff;font-weight:700;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+.lemb.perto b{color:var(--c);text-shadow:0 0 8px var(--c)}
+.vazio{font-size:11px;opacity:.45;padding:4px 0}
 @media (max-height:820px){main{grid-template-rows:48px 1fr 165px;gap:10px}#relogio{font-size:40px}.g svg{max-width:84px}.app{padding:5px 2px}}
 </style>
 </head>
@@ -92,6 +98,10 @@ header{grid-column:1/4;display:flex;align-items:center;justify-content:space-bet
       <div class="barra"><i id="barraDisco"></i></div>
       <div class="linha"><span>MEMÓRIA</span><span id="memTxt">--</span></div>
       <div class="linha"><span>ATIVO HÁ</span><span id="uptime">--</span></div>
+    </div>
+    <div class="painel">
+      <div class="titulo">LEMBRETES</div>
+      <div id="lembretes"><div class="vazio">NENHUM ATIVO</div></div>
     </div>
   </section>
 
@@ -177,6 +187,7 @@ function info(i){
   if(i.origem) $("origem").textContent = i.origem;
   if(i.mic) $("mic").textContent = i.mic;
   if(i.versao) $("versao").textContent = i.versao;
+  if(i.lembretes) { lembretes = i.lembretes; desenharLembretes(); }
   if(i.apps){
     $("apps").innerHTML = "";
     i.apps.forEach(([rotulo, chave]) => {
@@ -187,6 +198,24 @@ function info(i){
     });
   }
 }
+
+/* ---------- lembretes ---------- */
+let lembretes = [];
+function desenharLembretes(){
+  const el = $("lembretes"), agora = Date.now()/1000;
+  const ativos = lembretes.filter(l => l.fim > agora);
+  if(!ativos.length){ el.innerHTML = '<div class="vazio">NENHUM ATIVO</div>'; return; }
+  el.innerHTML = "";
+  ativos.slice(0,6).forEach(l => {
+    const s = Math.max(0, Math.round(l.fim - agora)), h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
+    const div = document.createElement("div");
+    div.className = "lemb" + (s <= 60 ? " perto" : "");
+    const nome = document.createElement("span"); nome.textContent = l.texto;
+    const tempo = document.createElement("b"); tempo.textContent = (h ? h+":"+p2(m) : p2(m)) + ":" + p2(x);
+    div.append(nome, tempo); el.appendChild(div);
+  });
+}
+setInterval(desenharLembretes, 1000);
 
 /* ---------- conversa ---------- */
 function addMsg(quem, texto){

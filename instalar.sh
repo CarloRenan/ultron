@@ -32,13 +32,15 @@ if [ "${ULTRON_SO_ARQUIVOS:-}" = 1 ]; then echo "arquivos prontos em $DEST"; exi
 
 # Configuração: criada só na primeira vez; suas edições em config.env são mantidas
 [ -f config.env ] || cp config.exemplo.env config.env
+[ -f sites.txt ] || cp sites.exemplo.txt sites.txt
 ler_config() { grep -E "^$1=" config.env | tail -1 | cut -d= -f2- | tr -d '"' ; }
 MODELO="$(ler_config ULTRON_MODELO)"; MODELO="${MODELO:-llama3.2:3b}"
 WHISPER="$(ler_config ULTRON_WHISPER)"; WHISPER="${WHISPER:-base}"
 
 echo "==> Pacotes do sistema"
 FALTA=""
-for p in python3-venv python3-pip portaudio19-dev alsa-utils pulseaudio-utils curl; do
+for p in python3-venv python3-pip portaudio19-dev alsa-utils pulseaudio-utils curl unzip \
+         playerctl wl-clipboard xclip libnotify-bin brightnessctl xdg-utils; do
   dpkg -s "$p" >/dev/null 2>&1 || FALTA="$FALTA $p"
 done
 if [ -n "$FALTA" ]; then

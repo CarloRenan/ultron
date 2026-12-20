@@ -56,9 +56,10 @@ import numpy as np  # noqa: E402
 import requests  # noqa: E402
 import sounddevice as sd  # noqa: E402
 
+from habilidades import Habilidades  # noqa: E402
 from hud import HUD  # noqa: E402
 
-VERSAO = "5"
+VERSAO = "6"
 
 # ---------- Configurações (mude em config.env) ----------
 WHISPER_MODELO = os.environ.get("ULTRON_WHISPER", "base")          # tiny, base, small
@@ -72,34 +73,19 @@ USUARIO = os.environ.get("ULTRON_USUARIO", "").strip()
 
 TAXA = 16000
 BLOCO = 480  # 30 ms
-SAIR = "__SAIR__"
 
-# Apps que ele sabe abrir: palavra falada -> comando
-APPS = {
-    "navegador": "firefox",
-    "firefox": "firefox",
-    "chrome": "google-chrome",
-    "terminal": "gnome-terminal",
-    "arquivos": "nautilus",
-    "pasta": "nautilus",
-    "calculadora": "gnome-calculator",
-    "configuracoes": "gnome-control-center",
-    "vs code": "code",
-    "vscode": "code",
-    "editor": "gnome-text-editor",
-    "spotify": "spotify",
-}
-# Botões da interface: (rótulo, chave em APPS)
-APPS_HUD = [("Navegador", "navegador"), ("Terminal", "terminal"), ("Arquivos", "arquivos"),
-            ("Calculadora", "calculadora"), ("VS Code", "vs code"), ("Editor", "editor"),
-            ("Configurações", "configuracoes"), ("Spotify", "spotify")]
+# Botões da interface: (rótulo, nome que o Ultron entende em "abre ...")
+APPS_HUD = [("ChatGPT", "chatgpt"), ("YouTube", "youtube"), ("WhatsApp", "whatsapp"), ("Gmail", "gmail"),
+            ("Navegador", "navegador"), ("Arquivos", "arquivos"), ("Terminal", "terminal"), ("VS Code", "vs code")]
 
 # A hora fica no fim para o começo do texto ser sempre igual (o Ollama reaproveita e responde mais rápido)
 SISTEMA = (
     "Você é o Ultron, assistente de voz pessoal{usuario}, rodando num notebook com Ubuntu. "
     "Responda sempre em português do Brasil, com no máximo duas frases curtas e diretas, "
     "porque a resposta será falada em voz alta. Nunca use listas, markdown, emojis ou palavras em inglês. "
-    "Personalidade: confiante e levemente irônico, mas útil. Agora é {agora}."
+    "Personalidade: confiante e levemente irônico, mas útil. "
+    "Ações como abrir apps, lembretes e volume são feitas por outra parte do sistema; se alguém pedir uma ação "
+    "e ela chegou até você, diga que ainda não sabe fazer isso, sem fingir que fez. Agora é {agora}."
 )
 
 DIAS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
@@ -273,7 +259,16 @@ class Voz:
             from piper_tts import PiperVoice
         except ImportError:
             from piper import PiperVoice
+        try:
+            from piper_tts import SynthesisConfig
+        except ImportError:
+            try:
+                from piper import SynthesisConfig
+            except ImportError:
+                SynthesisConfig = None
         self.v = PiperVoice.load(caminho)
+        self._config = SynthesisConfig
+        self.velocidade = 1.0  # maior = mais rápido
 
     def falar(self, texto, ouvido=None):
         texto = texto_para_fala(texto)
@@ -293,6 +288,12 @@ class Voz:
         os.close(fd)
         with wave.open(nome, "wb") as w:
             if hasattr(self.v, "synthesize_wav"):
+                if self._config and abs(self.velocidade - 1.0) > 0.01:
+                    try:
+                        self.v.synthesize_wav(texto, w, syn_config=self._config(length_scale=1 / self.velocidade))
+                        return nome
+                    except TypeError:
+                        pass
                 self.v.synthesize_wav(texto, w)
             else:
                 self.v.synthesize(texto, w)
@@ -389,41 +390,6 @@ def achar_ativacao(texto):
         p = normalizar(m.group())
         if p.startswith("ultron") or difflib.SequenceMatcher(None, p, "ultron").ratio() >= 0.8:
             return texto[m.end():].strip(" ,.!?;:")
-    return None
-
-
-def abrir_app(nome):
-    nome = normalizar(nome)
-    for chave, prog in APPS.items():
-        if chave in nome:
-            exe = prog.split()[0]
-            if not shutil.which(exe):
-                return f"Não encontrei o {chave} instalado."
-            subprocess.Popen(prog.split(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
-            return f"Abrindo {chave}."
-    return None
-
-
-def tentar_acao(cmd):
-    n = normalizar(cmd).strip(" .!?")
-    palavras = n.split()
-    if palavras and palavras[0] in ("desligar", "desliga", "encerrar", "encerra", "dormir") and len(palavras) <= 3:
-        return SAIR
-    m = re.match(r"^(abre|abra|abrir|inicia|inicie|iniciar|executa|executar)\s+(?:o |a |os |as )?(.+)$", n)
-    if not m:
-        return None
-    return abrir_app(m.group(2)) or "Ainda não sei abrir isso. Me ensine adicionando na lista de apps."
-
-
-def resposta_rapida(cmd):
-    """Perguntas simples respondidas na hora, sem passar pelo modelo."""
-    n = normalizar(cmd)
-    a = datetime.datetime.now()
-    if re.search(r"\bque horas\b|\bhora[s]? (e|sao|agora)\b|\bme diz a hora\b", n):
-        return f"São {a.hour} horas em ponto." if a.minute == 0 else f"São {a.hour} e {a.minute}."
-    if re.search(r"\bque dia\b|\bqual (e )?a data\b|\bdata de hoje\b", n):
-        return f"Hoje é {DIAS[a.weekday()]}, {a.day} de {MESES[a.month - 1]} de {a.year}."
     return None
 
 
@@ -766,6 +732,10 @@ def diagnostico():
     except Exception as e:
         print(f"  {ok(False)} não consegui abrir o microfone: {e}")
 
+    ferramentas = {"pactl": "volume", "playerctl": "música", "wl-paste": "copiado", "brightnessctl": "brilho",
+                   "notify-send": "notificações", "gio": "abrir apps", "xdg-open": "abrir sites"}
+    faltando = [f"{p} ({uso})" for p, uso in ferramentas.items() if not shutil.which(p)]
+    print(f"Habilidades: {'todas as ferramentas instaladas' if not faltando else 'faltam ' + ', '.join(faltando)}")
     navs = [n for n in ("google-chrome", "chromium", "chromium-browser", "brave-browser",
                         "microsoft-edge", "firefox", "xdg-open") if shutil.which(n)]
     print(f"Navegadores para a interface: {', '.join(navs) or 'nenhum'}")
@@ -780,19 +750,32 @@ def diagnostico():
 
 
 # ---------- Processar um comando ----------
-def processar(cmd, voz, ouvido, historico):
+def processar(cmd, voz, ouvido, historico, hab):
     """Executa um comando. Devolve False quando é para desligar."""
     hud.msg("voce", cmd)
-    acao = tentar_acao(cmd)
-    if acao == SAIR:
-        voz.falar("Desligando. Até a próxima.", ouvido)
-        return False
-    if acao:
-        voz.falar(acao, ouvido)
-        return True
-    rapida = resposta_rapida(cmd)
-    if rapida:
-        voz.falar(rapida, ouvido)
+    voz.velocidade = hab.velocidade
+    r = hab.interpretar(cmd)
+    voz.velocidade = hab.velocidade
+    if r is not None:
+        if r.mostrar:
+            hud.msg("sistema", r.mostrar)
+        if r.sair:
+            voz.falar(r.falar or "Desligando.", ouvido)
+            return False
+        if r.pergunta_llm:
+            hud.estado("pensando")
+            info = {}
+            try:
+                resposta = voz.falar_stream(frases_resposta([{"role": "user", "content": r.pergunta_llm}], info), ouvido)
+            except Exception as e:
+                print(f"[erro] {e}")
+                resposta = "Meu cérebro não respondeu agora."
+                voz.falar(resposta, ouvido)
+            hab.ultima = resposta or hab.ultima
+            return True
+        if r.falar:
+            voz.falar(r.falar, ouvido)
+            hab.ultima = r.falar
         return True
 
     hud.estado("pensando")
@@ -809,8 +792,29 @@ def processar(cmd, voz, ouvido, historico):
     if not resposta:
         historico.pop()
         return True
+    hab.ultima = resposta
     historico.append({"role": "assistant", "content": resposta})
     return True
+
+
+def preparar_alerta():
+    """Cria um 'plim' curto para tocar antes dos lembretes."""
+    caminho = os.path.join(tempfile.gettempdir(), "ultron_alerta.wav")
+    if os.path.exists(caminho):
+        return caminho
+    taxa = 22050
+    partes = []
+    for freq in (880, 1320, 880, 1320):
+        t = np.arange(int(taxa * 0.14)) / taxa
+        onda = np.sin(2 * np.pi * freq * t) * np.exp(-t * 9)
+        partes += [onda, np.zeros(int(taxa * 0.04))]
+    dados = (np.concatenate(partes) * 0.6 * 32767).astype(np.int16)
+    with wave.open(caminho, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(taxa)
+        w.writeframes(dados.tobytes())
+    return caminho
 
 
 # ---------- Loop principal ----------
@@ -827,7 +831,9 @@ def main():
         print("[aviso] hud.html não encontrado; a interface não vai abrir. Rode ~/ultron/atualizar.sh")
 
     prov = provedor_nuvem()
-    hud.ao_app = abrir_app
+    hab = Habilidades(hud)
+    print(f"[habilidades] {len(hab.apps.itens)} apps instalados reconhecidos")
+    hud.ao_app = lambda nome: hab.abrir_alvo(nome).falar
     hud.info(cerebro=f"{prov.upper()} + LOCAL" if prov else "LOCAL", modelo=OLLAMA_MODELO.upper(),
              versao=VERSAO, mic="INICIANDO", apps=APPS_HUD)
     hud.iniciar()
@@ -859,16 +865,44 @@ def main():
     voz.falar("Ultron online.", ouvido)
     print("Pronto. Diga: 'Ultron, ...' ou digite na interface   (Ctrl+C para sair)\n")
 
+    alerta = preparar_alerta()
     historico = []
     try:
         while True:
+            # lembretes que venceram
+            try:
+                aviso = hab.avisos.get_nowait()
+                ouvido.pausado = True
+                subprocess.run(["aplay", "-q", alerta])
+                voz.falar(aviso, ouvido)
+                continue
+            except queue.Empty:
+                pass
+
+            # comandos digitados na interface
             try:
                 cmd = hud.comandos.get_nowait()
-                if not processar(cmd, voz, ouvido, historico):
+                if not processar(cmd, voz, ouvido, historico, hab):
                     break
                 continue
             except queue.Empty:
                 pass
+
+            # depois de uma pergunta do Ultron ("diga sim para confirmar"), aceita a resposta sem "Ultron"
+            if hab.esperando_resposta():
+                audio = ouvido.ouvir_frase(timeout=8)
+                if audio is None:
+                    hab.pendente = None
+                    hud.estado("aguardando")
+                    continue
+                hud.estado("transcrevendo")
+                texto = transcrever(whisper, audio)
+                print(f"Ouvi: {texto}")
+                if texto:
+                    resto = achar_ativacao(texto)
+                    if not processar(resto if resto else texto, voz, ouvido, historico, hab):
+                        break
+                continue
 
             audio = ouvido.ouvir_frase(timeout=1.0)
             if audio is None:
@@ -896,10 +930,14 @@ def main():
                 if not cmd:
                     hud.estado("aguardando")
                     continue
-            if not processar(cmd, voz, ouvido, historico):
+            if not processar(cmd, voz, ouvido, historico, hab):
                 break
     finally:
-        descarregar_ollama()
+        if not hab.reiniciar:
+            descarregar_ollama()
+    if hab.reiniciar:
+        print("Reiniciando o Ultron...")
+        os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
 if __name__ == "__main__":

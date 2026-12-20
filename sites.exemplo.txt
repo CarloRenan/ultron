@@ -1,0 +1,8 @@
+# Sites que o Ultron abre por nome. Diga "Ultron, abre o <nome>".
+# Uma linha por site:  nome = endereço
+# Já vêm prontos: ChatGPT, Claude, Gemini, YouTube, Gmail, Google, Drive, agenda, WhatsApp,
+# Instagram, Facebook, GitHub, Netflix, LinkedIn, X, mapa, tradutor, notícias, G1.
+
+# Exemplos (apague o # para ativar):
+#wikipedia = https://pt.wikipedia.org
+#mercado livre = https://www.mercadolivre.com.br
